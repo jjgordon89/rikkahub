@@ -57,6 +57,14 @@ fun List<UIMessagePart>.groupMessageParts(): List<MessagePartBlock> {
                 currentThinkingSteps.add(ThinkingStep.ServerToolStep(part))
             }
 
+            // 只承载 thoughtSignature 等元数据的空文本不显示，也不打断思考块
+            // (Upstream also routes Notice into the thinking block; this fork renders notices
+            // as their own card in ChatMessage, so that branch is intentionally not taken.)
+            is UIMessagePart.Text -> if (part.text.isEmpty()) Unit else {
+                flushThinkingSteps()
+                result.add(MessagePartBlock.ContentBlock(part, index))
+            }
+
             else -> {
                 flushThinkingSteps()
                 result.add(MessagePartBlock.ContentBlock(part, index))
