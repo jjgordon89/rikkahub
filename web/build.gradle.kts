@@ -19,7 +19,11 @@ val installWebUiDeps = tasks.register<Exec>("installWebUiDeps") {
     description = "Install web-ui dependencies via bun if the lockfile changed."
 
     workingDir = webUiDir.asFile
-    commandLine("bun", "install", "--frozen-lockfile")
+    when {
+        Os.isFamily(Os.FAMILY_MAC) -> commandLine("zsh", "-ic", "bun install --frozen-lockfile")
+        Os.isFamily(Os.FAMILY_WINDOWS) -> commandLine("cmd", "/c", "bun install --frozen-lockfile")
+        else -> commandLine("bun", "install", "--frozen-lockfile")
+    }
 
     inputs.files(
         webUiDir.file("package.json"),
