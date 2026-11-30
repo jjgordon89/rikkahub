@@ -31,6 +31,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import me.rerere.ai.agent.StepRequest
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.core.Tool
 import me.rerere.ai.provider.Model
@@ -1331,26 +1332,30 @@ class GenerationLoop(
         }
     }
 
-    private suspend fun generateInternal(
+    /**
+     * 组装发给模型的请求：系统提示词、上下文裁剪、输入输出转换、通知拆分、临时密钥实例化、
+     * 可选上下文裁剪，最后生成 TextGenerationParams。
+     *
+     * 与 upstream 的 ChatRequestFactory.buildStep 对齐：正常对话和压缩共用同一份组装逻辑，
+     * 保证请求前缀一致，可命中提示词缓存。返回的 messages 是 provider 拷贝，不修改
+     * 持久化的 conversation。
+     */
+    private suspend fun buildProviderRequest(
         assistant: Assistant,
         settings: Settings,
-        systemAddendum: String? = null,
+        systemAddendum: String?,
         messages: List<UIMessage>,
-        onUpdateMessages: suspend (List<UIMessage>) -> Unit,
-        transformers: List<MessageTransformer>,
         model: Model,
-        providerImpl: Provider<ProviderSetting>,
-        provider: ProviderSetting,
         tools: List<Tool>,
         memories: List<AssistantMemory>,
-        stream: Boolean,
-        processingStatus: MutableStateFlow<String?> = MutableStateFlow(null),
-        conversationSystemPrompt: String? = null,
-        conversationId: Uuid? = null,
-        conversationModeInjectionIds: Set<Uuid> = emptySet(),
-        conversationLorebookIds: Set<Uuid> = emptySet(),
-        workspaceCwd: String? = null,
-    ) {
+        transformers: List<MessageTransformer>,
+        processingStatus: MutableStateFlow<String?>,
+        conversationSystemPrompt: String?,
+        conversationId: Uuid?,
+        conversationModeInjectionIds: Set<Uuid>,
+        conversationLorebookIds: Set<Uuid>,
+        workspaceCwd: String?,
+    ): StepRequest {
         val internalMessages = buildList {
             // Conversation-level system prompt override (upstream): when the assistant
             // allows it and the conversation supplies one, it replaces the assistant prompt.
@@ -1435,7 +1440,6 @@ class GenerationLoop(
         }
         val providerMessages = gate?.messages ?: transformedMessages
 
-        var messages: List<UIMessage> = messages
         val params = TextGenerationParams(
             model = model,
             temperature = assistant.temperature,
@@ -1454,6 +1458,49 @@ class GenerationLoop(
             },
             sessionId = conversationId?.toString(),
         )
+        return StepRequest(providerMessages, params)
+    }
+
+    private suspend fun generateInternal(
+        assistant: Assistant,
+        settings: Settings,
+        systemAddendum: String? = null,
+        messages: List<UIMessage>,
+        onUpdateMessages: suspend (List<UIMessage>) -> Unit,
+        transformers: List<MessageTransformer>,
+        model: Model,
+        providerImpl: Provider<ProviderSetting>,
+        provider: ProviderSetting,
+        tools: List<Tool>,
+        memories: List<AssistantMemory>,
+        stream: Boolean,
+        processingStatus: MutableStateFlow<String?> = MutableStateFlow(null),
+        conversationSystemPrompt: String? = null,
+        conversationId: Uuid? = null,
+        conversationModeInjectionIds: Set<Uuid> = emptySet(),
+        conversationLorebookIds: Set<Uuid> = emptySet(),
+        workspaceCwd: String? = null,
+    ) {
+        val stepRequest = buildProviderRequest(
+            assistant = assistant,
+            settings = settings,
+            systemAddendum = systemAddendum,
+            messages = messages,
+            model = model,
+            tools = tools,
+            memories = memories,
+            transformers = transformers,
+            processingStatus = processingStatus,
+            conversationSystemPrompt = conversationSystemPrompt,
+            conversationId = conversationId,
+            conversationModeInjectionIds = conversationModeInjectionIds,
+            conversationLorebookIds = conversationLorebookIds,
+            workspaceCwd = workspaceCwd,
+        )
+        val providerMessages = stepRequest.messages
+        val params = stepRequest.params
+        // 生命周期内会被重试逻辑重置（stepStartMessages），所以声明为 var
+        var messages: List<UIMessage> = messages
         try {
             if (stream) {
                 aiLoggingManager.addLog(
