@@ -39,3 +39,19 @@ fun TokenUsage?.merge(other: TokenUsage): TokenUsage {
         cost = cost,
     )
 }
+
+/** 把两步的 usage 累加（跨步统计），与 [merge] 的“取最新非零值”不同。 */
+fun TokenUsage?.sum(other: TokenUsage?): TokenUsage {
+    val promptTokens = (this?.promptTokens ?: 0) + (other?.promptTokens ?: 0)
+    val completionTokens = (this?.completionTokens ?: 0) + (other?.completionTokens ?: 0)
+    val totalTokens = promptTokens + completionTokens
+    val cachedTokens = (this?.cachedTokens ?: 0) + (other?.cachedTokens ?: 0)
+    val cost = other?.cost ?: this?.cost
+    return TokenUsage(
+        promptTokens = promptTokens,
+        completionTokens = completionTokens,
+        totalTokens = totalTokens,
+        cachedTokens = cachedTokens,
+        cost = cost,
+    )
+}
