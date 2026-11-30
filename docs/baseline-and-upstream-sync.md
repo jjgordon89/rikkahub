@@ -111,7 +111,7 @@ Any schema bump **must** update all four places together:
 
 ### Priority Low-Conflict Candidate Fixes (Cherry-Pick Track)
 
-Applied 2026-11-30 on branch `phase-4/upstream-sync` with `git cherry-pick -x`: 13 picked, 1 not needed, 2 deferred, 1 not picked by owner decision (MCP SDK). Verified after the sync: `:ai` 325/325; `:app` 1764 run with the same 77 Windows-host failures; `:workspace` the same 6 `/bin/sh` failures.
+Applied 2026-11-30 on branch `phase-4/upstream-sync` with `git cherry-pick -x`: 13 picked, 1 not needed, 2 deferred, 1 not picked by owner decision (MCP SDK). Verified after the sync: `:ai` 360/360 (includes R17 port + parity tests); `:app` 1764 run with the same 77 Windows-host failures; `:workspace` the same 6 `/bin/sh` failures.
 
 | Commit | Area | Summary | Conflict Risk | Status |
 |---|---|---|---|---|
@@ -132,4 +132,4 @@ Applied 2026-11-30 on branch `phase-4/upstream-sync` with `git cherry-pick -x`: 
 | `cf79246bf` | `:app` (MCP) | Inline `$ref` / `$defs` in tool `inputSchema` to avoid HTTP 400 | Low | Picked (`616bfef89`) |
 | `27ef05ede` | `:workspace` | Reap orphan shell child processes on timeout or cancellation | Medium | **Deferred to R16**: written against upstream's reworked background-shell layer. Background tree-kill is covered by R13; foreground timeout orphans are not |
 | `bf8ff5a27` | `:workspace` | Bump `proot` to `5.1.107.96` for Ubuntu 26.04 `rust-coreutils` | Low | Picked (`f50024b4a`) |
-| `e10e10433`, `9c5331d4a` | `:ai` / `:app` | Agent loop extraction (`AgentLoop`, `ChatRequestFactory`) | High | **Deferred to R17** |
+| `e10e10433`, `9c5331d4a` | `:ai` / `:app` | Agent loop extraction (`AgentLoop`, `ChatRequestFactory`) | High | **In progress (R17)**: `:ai` port committed (`897bba07d`); app-side adapter + flag committed (`f7f245053`); parity tests committed (`d349ecaa0`). Legacy loop remains default behind `ExperimentalFlags.Flag.UpstreamAgentLoop`. Deferred to R17: Mistral fix `d3ef8174b` (11 conflict hunks against fork's reworked `ChatCompletionsAPI`). |

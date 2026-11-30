@@ -22,6 +22,26 @@ For each tool call the model makes, `GenerationLoop` checks, in order. The first
 
 Checks 1–3 run again immediately before execution, so a call approved earlier is still refused if the origin, emergency stop or self-preservation situation changed.
 
+### R17 dual-path loop hook order
+
+When `ExperimentalFlags.Flag.UpstreamAgentLoop` is on, tool execution goes through `UpstreamAgentRunner` which wraps each `Tool.execute` with the same checks in the same order, plus fork-specific envelopes:
+
+| # | Check | Code | Result |
+|---|---|---|---|
+| 1 | **Loop guard** (repeated identical calls in-turn) | `LoopGuard.evaluate` | `loop_detected` error envelope |
+| 2 | **Origin policy** (R12) | `OriginPolicy.denial` | `origin_denied` error envelope |
+| 3 | **Emergency stop** (R5) | `EmergencyStopGate.isStopped` | `emergency_stop` error envelope |
+| 4 | **Self-preservation** (R6) | `SelfPreservationPolicy.check` | `self_preservation` error envelope |
+| 5 | **HARDLINE** command patterns | `HardlineCommandGuard.checkTool` | `hardline` error envelope |
+| 6 | Wall-clock budget | `ToolRuntimeLimits.turnBudgetMs` remaining | `tool_cancelled_wall_clock` error envelope |
+| 7 | Untrusted-content taint (R28) | `UntrustedTaint.markIfUntrusted` | marked for subsequent asks |
+| 8 | Tool execution | `Tool.execute` | actual result or `tool_failed` envelope |
+| 9 | Output truncation | `ToolOutputLimiter.limit` | preview + `/tool_outputs/` spill |
+| 10 | Empty-output normalization | `normalizeEmptyToolOutput` | `"(no output)"` placeholder |
+| 11 | Secret-input redaction | `SecretInputRedactor.redact` | `[REDACTED]` in persisted input |
+
+Nothing in this chain grants capability: `toolFilter` can only remove tools from the list it is given.
+
 ## Origin of a turn (R12)
 
 The origin is decided **once per turn**, when the turn starts (`ChatService.handleMessageComplete`), and used for the whole turn:
