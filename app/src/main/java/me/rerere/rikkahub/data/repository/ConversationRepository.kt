@@ -26,6 +26,7 @@ import me.rerere.rikkahub.data.db.entity.MessageNodeEntity
 import me.rerere.rikkahub.data.files.FilesManager
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.ConversationCompaction
+import me.rerere.rikkahub.data.model.ConversationConfig
 import me.rerere.rikkahub.data.model.MessageNode
 import me.rerere.rikkahub.utils.JsonInstant
 import java.time.Instant
@@ -441,6 +442,7 @@ class ConversationRepository(
             workspaceCwd = conversation.workspaceCwd ?: "",
             folderId = conversation.folderId?.toString() ?: "",
             chatModelId = encodeChatModelId(conversation.chatModelId),
+            config = conversation.config?.let { JsonInstant.encodeToString(it) } ?: "",
         )
     }
 
@@ -463,6 +465,7 @@ class ConversationRepository(
             workspaceCwd = conversationEntity.workspaceCwd.ifEmpty { null },
             folderId = conversationEntity.folderId.ifEmpty { null }?.let { Uuid.parse(it) },
             chatModelId = decodeChatModelId(conversationEntity.chatModelId),
+            config = decodeConversationConfig(conversationEntity.config),
         )
     }
 
@@ -612,6 +615,16 @@ internal fun encodeChatModelId(chatModelId: Uuid?): String = chatModelId?.toStri
  * "no override". A malformed stored value must not throw - a corrupt row would otherwise make
  * the conversation unopenable - so it decodes to `null` with a warning naming the bad value.
  */
+internal fun decodeConversationConfig(stored: String): ConversationConfig? {
+    if (stored.isEmpty()) return null
+    return try {
+        JsonInstant.decodeFromString<ConversationConfig>(stored)
+    } catch (e: Exception) {
+        Logging.log(CONVERSATION_REPOSITORY_TAG, "Malformed conversation config; treating as unpinned: ${e.message}")
+        null
+    }
+}
+
 internal fun decodeChatModelId(stored: String): Uuid? {
     if (stored.isEmpty()) return null
     return try {

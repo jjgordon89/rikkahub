@@ -29,6 +29,8 @@ data class Conversation(
     // Null (the default, and what every persisted conversation decodes to) means "use the
     // assistant/settings default" - see ChatService.handleMessageComplete.
     val chatModelId: Uuid? = null,
+    // Pinned at first persist. Null means "follow the assistant" (pre-R4 rows and unsaved chats).
+    val config: ConversationConfig? = null,
     val modeInjectionIds: Set<Uuid> = emptySet(),
     val lorebookIds: Set<Uuid> = emptySet(),
     // Absolute path inside the workspace rootfs
