@@ -61,8 +61,8 @@ object ImportedDatabaseReconciler {
      * newer *shared* conversation columns were added) or this reconciliation will silently stop
      * matching. `internal` so a JVM test can assert these stay in sync with the schema export.
      */
-    internal const val EXPECTED_VERSION = 31
-    internal const val EXPECTED_IDENTITY_HASH = "61a9c9769b0c9f68743007339a58e420"
+    internal const val EXPECTED_VERSION = 33
+    internal const val EXPECTED_IDENTITY_HASH = "274ba10f919a3e83f15d6cc6d129e830"
 
     /**
      * Columns that a restored file must already have for its shared schema to be considered
@@ -104,6 +104,8 @@ object ImportedDatabaseReconciler {
         "CREATE INDEX IF NOT EXISTS `idx_runs_kind_dom` ON `agent_runs` (`kind`, `domain_id`)",
         "CREATE INDEX IF NOT EXISTS `idx_runs_parent` ON `agent_runs` (`parent_run_id`)",
         "CREATE INDEX IF NOT EXISTS `idx_runs_updated_at` ON `agent_runs` (`updated_at_ms`)",
+        // v33 (R9): automatic-memory progress. Byte-identical to the 33.json createSql.
+        "CREATE TABLE IF NOT EXISTS `memory_consolidation` (`conversation_id` TEXT NOT NULL, `consolidated_until` INTEGER NOT NULL, `updated_at` INTEGER NOT NULL, PRIMARY KEY(`conversation_id`))",
     )
 
     /**
@@ -180,6 +182,11 @@ object ImportedDatabaseReconciler {
                         if (!hasColumn(db, "ConversationEntity", "chat_model_id")) {
                             db.execSQL(
                                 "ALTER TABLE `ConversationEntity` ADD COLUMN `chat_model_id` TEXT NOT NULL DEFAULT ''"
+                            )
+                        }
+                        if (!hasColumn(db, "ConversationEntity", "config")) {
+                            db.execSQL(
+                                "ALTER TABLE `ConversationEntity` ADD COLUMN `config` TEXT NOT NULL DEFAULT ''"
                             )
                         }
                         // A restored file without a `workspaces` table (pre-2.3 upstream) has

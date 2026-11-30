@@ -63,8 +63,9 @@ import me.rerere.rikkahub.workflow.db.WorkflowRunEntity
         AgentRun::class,
         WorkspaceEntity::class,
         FolderEntity::class,
+        me.rerere.rikkahub.data.db.entity.MemoryConsolidationEntity::class,
     ],
-    version = 31,
+    version = 33,
     autoMigrations = [
         AutoMigration(from = 1, to = 2),
         AutoMigration(from = 2, to = 3),
@@ -108,6 +109,10 @@ import me.rerere.rikkahub.workflow.db.WorkflowRunEntity
         // from Room. Nullable-equivalent (empty string default, matching folder_id), so a plain
         // auto-migration suffices.
         AutoMigration(from = 29, to = 30),
+        // v32: nullable-equivalent conversation config snapshot (R4). Empty string means unpinned.
+        AutoMigration(from = 31, to = 32),
+        // v33: memory_consolidation progress table for automatic memory (R9). Pure addition.
+        AutoMigration(from = 32, to = 33),
         // v31: the 2.5.1 merge brings upstream's workspace "Shell compatibility mode" flag,
         // adding a column to WorkspaceEntity. Hand-written as Migration_30_31 (registered in
         // AppDatabaseFactory) instead of a plain auto-migration: a database restored from an
@@ -118,6 +123,8 @@ import me.rerere.rikkahub.workflow.db.WorkflowRunEntity
 @TypeConverters(TokenUsageConverter::class)
 abstract class AppDatabase : RoomDatabase() {
     abstract fun conversationDao(): ConversationDAO
+
+    abstract fun memoryConsolidationDao(): me.rerere.rikkahub.data.db.dao.MemoryConsolidationDAO
 
     abstract fun conversationCompactionDao(): ConversationCompactionDAO
 

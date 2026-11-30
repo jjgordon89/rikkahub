@@ -30,14 +30,44 @@
 | `:local-llm` | 124 | 123 | 1 | 0 | 0 | Windows-only failure: `File("/data/data/...")` resolves to `C:\data\data\...` |
 | `:workspace` | 41 | 35 | 6 | 0 | 0 | Windows-only failure: `Cannot run program "/bin/sh"` (`ExampleUnitTest`, `WorkspaceBackgroundProcessesTest`) |
 | `:highlight` | 57 | 27 | 30 | 0 | 0 | Windows-only failure: CRLF checkout vs `\n` expected in `LanguageFixtureTest` |
-| `:app` | _pending_ | _pending_ | _pending_ | _pending_ | _pending_ | Filled on completion of baseline run |
+| `:app` | 1718 | 1641 | 77 | 0 | 0 | Windows host, 2026-11-29. Failures are path/process tests, not R4: `FileManagerToolTest` 34, `FileBatchToolsTest` 12, `ArchiveToolsTest` 10, `PathSafetyGuardTest` 9, `ShizukuCommandRunnerTest` 8, `TranscribeAudioToolValidationTest` 4. `ConversationConfigTest` 3/3, `CostBaselineTest` 1/1, `MemoryContentGuardTest` and `EmptyToolOutputTest` passed. |
 
 > Note: Linux CI (`.github/workflows/ci.yml`, `ubuntu-latest`) provides native `/bin/sh`, LF line endings, and Unix root paths, avoiding the Windows-host-only failures above.
 
 ### Debug APK Build (`assembleDebug`)
-- **Status:** _pending verification_
+- **Status:** not re-run in this pass (toolchain recorded above; CI workflow covers Linux unit tests)
 
 ---
+
+## 1b. Landed in this pass (Phase −1 measuring stick + Phase 0 hygiene)
+
+- **R27** `RequestBreakdown` + in-memory `RequestBreakdownLog`, recorded at request assembly in `GenerationLoop`. Counts only.
+- **R1** empty tool output is normalised to `(no output)` before write-back, so a silent tool is not treated as unexecuted.
+- **R2** `ensureActive()` before a retry decision; chunk-merge failures are not replayed; a retried stream restarts from the step's starting messages.
+- **R3** `MemoryContentGuard` on `MemoryRepository.addMemory` / `updateContent`.
+
+R4 pins `Conversation.config` at first generation (`bindConfig`). Chat-page model changes on a pinned conversation stay on that conversation. Provider token counts append to `filesDir/diagnostics/token-capture.jsonl` when a generation reports `TokenUsage`. Estimated (not provider) benchmark shapes live in `phaseZeroBenchmarkEstimates()`.
+
+Not in this pass: R5/R6 emergency stop. A live provider token capture still needs a device run with an API key; the file sink is in place.
+
+### Phase 2 additions (2026-11-30)
+
+- **R10** memory retrieval ranks by `memory_fts` first, then term overlap, under the 12-row / 6,000-char budget. Scope is exact (`__global__` vs assistant id).
+- **R13** workspace background commands carry PID + start ticks. Kills signal the whole tree found via `/proc` parent links (TERM, 1.5 s grace, then KILL), never the app's own PID and never a PGID (children share the app's process group). Emergency stop kills every workspace tree. Termux, SSH and Shizuku are not covered yet.
+- **R26** `request_tools(group)` is exposed once a conversation narrows; the tool list is re-filtered every loop step, so it takes effect on the next step. `all` turns narrowing off for that conversation.
+
+### Phase 3 start (2026-11-30)
+
+- **Flags.** `ExperimentalFlags` (SharedPreferences) is the single registry for off-by-default behaviour. The DSML switch now persists across restarts, which it did not before. Flag values and the emergency-stop state are written to bug reports.
+- **R11** provider context gate, behind `context_gate`. See `docs/adr/2026-11-30-provider-context-gate.md`.
+- **Doctor** gained three Diagnostics rows: workspace process ledger (R13), context gate activity (R11), request cost with provider cache-hit ratio (R27).
+- **R14** notices, behind `event_inbox`. `UIMessagePart.Notice` (serial name `notice`) + `expandNotices()` in `:ai`, applied after input transformers in `generateInternal`. `MessageQueue` holds keyed notices; the loop delivers them between steps after an executed tool batch; an idle conversation starts a notice-only turn (not while emergency stop is set); a queued user message carries waiting notices ahead of its text. Producers: background sub-agent completion (replaces the wait-then-`sendMessage` path when the flag is on) and `workspace_run_background` exits. Not yet: workflow, cron and Telegram producers. Old app versions cannot read a backup containing a `notice` part.
+- **R15** one-use secrets (`EphemeralSecrets`, `keystore_decrypt`) and credential-argument redaction (`SecretInputRedactor`). See `docs/security-model.md`.
+- **R12 fix found during R15:** web-server turns ran as `LocalChat` (YOLO + privileged tools), and origin was read per tool call. Origin now travels with each queued message and is fixed per turn; web, Telegram and in-app sends, regenerates and approvals each pin their own origin.
+- **R9** automatic memory, approach A (decided 2026-11-30): consolidate into the existing memory rows rather than port upstream's file-based dream, which needs upstream's agent loop (Phase 4). Per-assistant `autoMemory`, off by default. One non-streaming call to the compress model per assistant per run returns JSON add/update/delete edits; validation keeps scope, caps (5 each, 500 chars), dedup and `MemoryContentGuard`. Reads only user/assistant text from the last 7 days (no tool output, no notices, no sub-agent or headless chats), at most 8 conversations and 60,000 chars per run, 200k tokens per month across all assistants. `MemoryConsolidationWorker`: every 6 h while charging on unmetered network, battery not low, not in battery saver, app not on screen, not under emergency stop; cancels itself when nobody opted in. "Run now" on the memory page. DB v33.
+- **Full-suite check after R9:** `:app` 1758 run, the same 77 Windows-host failures.
+- **Full-suite check after R15:** `:app` 1752 run, the same 77 Windows-host failures.
+- **Full-suite check after R14:** `:ai` 307/307. `:app` 1742 run, the same 77 Windows-host failures in the same six classes as the Phase 0 baseline.
 
 ## 2. Cost Baseline Harness Specification (Pre-R27 / R4 / R10 / R11 / R14 / R26)
 
@@ -66,10 +96,10 @@ Any schema bump **must** update all four places together:
 | Version | Item | Planned Change | Migration Type |
 |---|---|---|---|
 | 31 | *(baseline)* | `workspaces.shell_compatibility_mode` | `Migration_30_31` |
-| 32 | R4 | `ConversationEntity.config` (`TEXT NOT NULL DEFAULT ''`) | AutoMigration(31, 32) + `ImportedDatabaseReconciler` backfill |
-| 33 | R10 | FTS5 virtual table + sync triggers + backfill over `MemoryEntity` | Manual `Migration_32_33` |
-| 34 | R13 | `managed_executions` ledger table | AutoMigration(33, 34) + `FORK_ONLY_DDL` update |
-| 35 | R9 | Memory consolidation state table (keep `MemoryEntity` read-only 1 release) | AutoMigration(34, 35) + `FORK_ONLY_DDL` update |
+| 32 | R4 | `ConversationEntity.config` (`TEXT NOT NULL DEFAULT ''`) | AutoMigration(31, 32) + `ImportedDatabaseReconciler` backfill. Identity hash `7b779625ebabd9d88b94fbbb734ae3ea`. |
+| ~~33~~ | R10 | **Not a Room migration.** `memory_fts` (FTS5, `simple` tokenizer) + insert/update/delete triggers + full rebuild are created best-effort in `AppDatabaseFactory.onOpen`, exactly like `message_fts`. A device without FTS5 falls back to the term-overlap scorer instead of crash-looping in a migration. Schema stays at v32. | `setUpMemoryFts` in `data/db/fts/MemoryFtsIndex.kt` |
+| ~~34~~ | R13 | **Not a Room table.** Running workspace executions are recorded in `filesDir/workspace_executions.tsv` (id, launch session, PID, `/proc` start ticks). The next launch reaps trees from earlier sessions only. | `ExecutionLedger` in `:workspace` |
+| **33** | R9 | `memory_consolidation` (conversation_id PK, consolidated_until, updated_at). Memories stay in `MemoryEntity`; nothing is made read-only, because approach A edits the existing rows instead of moving to files. | AutoMigration(32, 33) + `FORK_ONLY_DDL`. Identity hash `274ba10f919a3e83f15d6cc6d129e830`. |
 
 ---
 

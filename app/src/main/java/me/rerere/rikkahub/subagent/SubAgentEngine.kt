@@ -277,19 +277,13 @@ class SubAgentEngine(
         val cleaned = (validation as SubAgentRequestValidator.Result.Ok).request
 
         // Concurrency cap. Global first (cheaper), then per-assistant.
-        if (registry.globalActiveCount() >= SubAgentDefaults.GLOBAL_CONCURRENCY_CAP) {
+        if (me.rerere.rikkahub.data.safety.EmergencyStopGate.isStopped()) {
             return@withContext DispatchResult.Reject(
-                "global_cap_reached",
-                "max ${SubAgentDefaults.GLOBAL_CONCURRENCY_CAP} concurrent sub-agents across all assistants"
+                "emergency_stop",
+                "emergency stop is set; new sub-agent runs are refused until the user clears it"
             )
         }
         val perAssistantCap = currentAssistantCap(parentAssistantId)
-        if (registry.activeCountForAssistant(parentAssistantId) >= perAssistantCap) {
-            return@withContext DispatchResult.Reject(
-                "assistant_cap_reached",
-                "this assistant's max_concurrent_sub_agents cap of $perAssistantCap is reached"
-            )
-        }
 
         val runId = Uuid.random().toString()
         val now = System.currentTimeMillis()
@@ -308,7 +302,17 @@ class SubAgentEngine(
             status = SubAgentStatus.PENDING,
             startedAtMs = now,
         )
-        registry.addPending(initialRun)
+        if (!registry.tryReserve(
+                initialRun,
+                globalCap = SubAgentDefaults.GLOBAL_CONCURRENCY_CAP,
+                assistantCap = perAssistantCap,
+            )
+        ) {
+            return@withContext DispatchResult.Reject(
+                "cap_reached",
+                "sub-agent concurrency cap is reached"
+            )
+        }
 
         // Phase 24 — open the cross-pillar ledger row. domain_id is the sub-agent run id.
         // The row starts in `queued` (the execution coroutine hasn't been launched yet);
@@ -363,7 +367,18 @@ class SubAgentEngine(
         parentChatId: String?,
         request: SubAgentRequest,
     ) {
-        registry.update(runId) { it.copy(status = SubAgentStatus.RUNNING) }
+        val existing = registry.get(runId)
+        if (existing == null || existing.status == SubAgentStatus.CANCELLED) {
+            markTerminal(runId, SubAgentStatus.CANCELLED, existing?.error ?: "cancelled before start")
+            return
+        }
+        registry.update(runId) {
+            if (it.status == SubAgentStatus.CANCELLED) it else it.copy(status = SubAgentStatus.RUNNING)
+        }
+        if (registry.get(runId)?.status == SubAgentStatus.CANCELLED) {
+            markTerminal(runId, SubAgentStatus.CANCELLED, "cancelled before start")
+            return
+        }
         ledgerIds[runId]?.let { agentRunRepo.setStatus(it, AgentRunStatus.running) }
 
         val parentAsstUuid = runCatching { Uuid.parse(parentAssistantId) }.getOrNull()
@@ -414,6 +429,10 @@ class SubAgentEngine(
         conversationRepo.insertConversation(conv)
         chatService.initializeConversation(conv.id)
         HeadlessConversations.mark(conv.id)
+        me.rerere.rikkahub.data.ai.tools.ToolCallOriginResolver.pin(
+            conv.id,
+            me.rerere.rikkahub.data.ai.tools.ToolCallOrigin.SubAgent,
+        )
         try {
             // Prepend a wrap-up instruction. Some models naturally write a summary paragraph
             // after their tool-call sequence; others stop after the last tool result and emit
@@ -468,6 +487,10 @@ class SubAgentEngine(
             markTerminal(runId, terminal, "${t::class.simpleName}: ${t.message.orEmpty()}")
             notifyParentIfBackground(parentChatId, registry.get(runId))
         } finally {
+            val status = registry.get(runId)?.status
+            if (status == SubAgentStatus.PENDING || status == SubAgentStatus.RUNNING) {
+                markTerminal(runId, SubAgentStatus.CANCELLED, "finalised without a terminal status")
+            }
             HeadlessConversations.unmark(conv.id)
             registry.clearJob(runId)
         }
@@ -529,6 +552,28 @@ class SubAgentEngine(
                 }
             }
         }.trimEnd()
+
+        // R14: with the event inbox on, the result joins the parent conversation as a notice:
+        // picked up between steps of a running turn, or starting its own turn when idle. No
+        // waiting and no cancelling the parent. Keyed by run id, so a duplicate replaces.
+        if (me.rerere.rikkahub.data.preferences.ExperimentalFlags.isEnabled(
+                me.rerere.rikkahub.data.preferences.ExperimentalFlags.Flag.EventInbox,
+            )
+        ) {
+            runCatching {
+                val title = org.koin.java.KoinJavaComponent.getKoin()
+                    .get<android.content.Context>()
+                    .getString(me.rerere.rikkahub.R.string.notice_subagent_finished, run.label)
+                chatService.postNotice(
+                    conversationId = parentUuid,
+                    key = "subagent:${run.id}",
+                    notice = UIMessagePart.Notice(title = title, text = message),
+                )
+            }.onFailure {
+                Log.w(TAG, "failed to post sub-agent notice to $parentChatId", it)
+            }
+            return
+        }
 
         runCatching {
             withTimeoutOrNull(5 * 60_000L) {

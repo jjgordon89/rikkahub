@@ -120,6 +120,23 @@ val dataSourceModule = module {
         MessageFtsManager(get())
     }
 
+    single {
+        me.rerere.rikkahub.data.db.fts.MemoryFtsIndex(get())
+    }
+
+    single { me.rerere.rikkahub.data.memory.MemoryConsolidationPrefs(get()) }
+
+    single {
+        me.rerere.rikkahub.data.memory.MemoryConsolidator(
+            settingsStore = get(),
+            conversationRepo = get(),
+            memoryRepository = get(),
+            progress = get<AppDatabase>().memoryConsolidationDao(),
+            providerManager = get(),
+            prefs = get(),
+        )
+    }
+
     // Phase 24 — unified AgentRun ledger. DAO + the single shared writer/reader + the
     // boot-recovery sweep. AgentRunRepository has no cross-dependencies (only the DAO), so
     // there is no DI-cycle risk here.

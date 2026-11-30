@@ -16,6 +16,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
@@ -29,12 +30,16 @@ import me.rerere.ai.ui.isEmptyInputMessage
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.SettingsStore
+import me.rerere.rikkahub.data.datastore.findModelById
 import me.rerere.rikkahub.data.datastore.getCurrentAssistant
 import me.rerere.rikkahub.data.datastore.getCurrentChatModel
 import me.rerere.rikkahub.data.files.FilesManager
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.Avatar
 import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.data.model.getAssistantOf
+import me.rerere.rikkahub.data.model.getChatModelOf
+import me.rerere.rikkahub.data.model.withAssistantUpdate
 import me.rerere.rikkahub.data.model.MessageNode
 import me.rerere.rikkahub.data.model.NodeFavoriteTarget
 import me.rerere.rikkahub.data.repository.ConversationRepository
@@ -115,8 +120,8 @@ class ChatVM(
     }.stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
     // 当前模型
-    val currentChatModel = settings.map { settings ->
-        settings.getCurrentChatModel()
+    val currentChatModel = combine(settings, conversation) { settings, conversation ->
+        settings.findModelById(conversation.chatModelId) ?: settings.getChatModelOf(conversation)
     }.stateIn(viewModelScope, SharingStarted.Lazily, null)
 
     // 错误状态
@@ -166,6 +171,15 @@ class ChatVM(
     // 设置聊天模型
     fun setChatModel(assistant: Assistant, model: Model) {
         viewModelScope.launch {
+            val current = conversation.value
+            if (current.config != null) {
+                val settings = settings.value
+                val updated = settings.getAssistantOf(current).copy(chatModelId = model.id)
+                val next = current.withAssistantUpdate(updated, settings)
+                chatService.updateConversationState(current.id) { next }
+                chatService.saveConversation(current.id, next)
+                return@launch
+            }
             settingsStore.update { settings ->
                 settings.copy(
                     assistants = settings.assistants.map {
@@ -206,7 +220,12 @@ class ChatVM(
     fun handleMessageSend(content: List<UIMessagePart>,answer: Boolean = true) {
         if (content.isEmptyInputMessage()) return
 
-        chatService.sendMessage(_conversationId, content, answer)
+        chatService.sendMessage(
+            _conversationId,
+            content,
+            answer,
+            origin = me.rerere.rikkahub.data.ai.tools.ToolCallOrigin.LocalChat,
+        )
     }
 
     fun handleMessageEdit(parts: List<UIMessagePart>, messageId: Uuid) {
@@ -249,7 +268,16 @@ class ChatVM(
         message: UIMessage,
         regenerateAssistantMsg: Boolean = true
     ) {
+        pinLocalOrigin()
         chatService.regenerateAtMessage(_conversationId, message, regenerateAssistantMsg)
+    }
+
+    /** R12: an action taken in this screen runs its turn with in-app (LocalChat) rights. */
+    private fun pinLocalOrigin() {
+        me.rerere.rikkahub.data.ai.tools.ToolCallOriginResolver.pin(
+            _conversationId,
+            me.rerere.rikkahub.data.ai.tools.ToolCallOrigin.LocalChat,
+        )
     }
 
     fun handleToolApproval(
@@ -260,6 +288,7 @@ class ChatVM(
             me.rerere.rikkahub.service.ChatService.ApprovalScope.Once,
         toolName: String? = null,
     ) {
+        pinLocalOrigin()
         chatService.handleToolApproval(
             conversationId = _conversationId,
             toolCallId = toolCallId,
@@ -274,6 +303,7 @@ class ChatVM(
         toolCallId: String,
         answer: String,
     ) {
+        pinLocalOrigin()
         chatService.handleToolApproval(_conversationId, toolCallId, approved = true, answer = answer)
     }
 

@@ -680,6 +680,10 @@ class TelegramBotService : Service() {
         // bypass the approval flow because ChatService.isToolAutoApproved checks
         // shouldAutoApprove(), which the full mark sets true.
         HeadlessConversations.markBrowserHeadless(convId)
+        me.rerere.rikkahub.data.ai.tools.ToolCallOriginResolver.pin(
+            convId,
+            me.rerere.rikkahub.data.ai.tools.ToolCallOrigin.Telegram,
+        )
         // Register the agent-context preamble as a SYSTEM addendum (sent once per
         // generation by GenerationHandler) instead of prepending it to the user message.
         // The previous design persisted the preamble inside `UIMessagePart.Text` so it
@@ -730,7 +734,7 @@ class TelegramBotService : Service() {
         val baselineMessageCount = conversationRepo.getConversationById(convId)
             ?.currentMessages?.size ?: 0
 
-        chatService.sendMessage(convId, parts)
+        chatService.sendMessage(convId, parts, origin = me.rerere.rikkahub.data.ai.tools.ToolCallOrigin.Telegram)
 
         // Phase 24 — open a cross-pillar ledger row for THIS Telegram turn. kind=telegram,
         // domain_id=conversation id; one row per turn (a fresh row each inbound message).
@@ -897,6 +901,7 @@ class TelegramBotService : Service() {
                     if (recentFailures >= 3) {
                         scope.launch {
                             chatService.handleToolApproval(
+                origin = me.rerere.rikkahub.data.ai.tools.ToolCallOrigin.Telegram,
                                 conversationId = convId,
                                 toolCallId = tool.toolCallId,
                                 approved = false,
@@ -1415,6 +1420,7 @@ class TelegramBotService : Service() {
         val questions = parseClarifyQuestions(tool.input)
         if (questions.isEmpty()) {
             chatService.handleToolApproval(
+                origin = me.rerere.rikkahub.data.ai.tools.ToolCallOrigin.Telegram,
                 conversationId = convId,
                 toolCallId = tool.toolCallId,
                 approved = false,
@@ -1519,6 +1525,7 @@ class TelegramBotService : Service() {
             })
         }.toString()
         chatService.handleToolApproval(
+                origin = me.rerere.rikkahub.data.ai.tools.ToolCallOrigin.Telegram,
             conversationId = entry.convId,
             toolCallId = entry.toolCallId,
             approved = true,
@@ -1885,6 +1892,7 @@ class TelegramBotService : Service() {
             android.util.Log.i(TAG, "cb:${cq.callbackQueryId} ACKED in ${System.currentTimeMillis() - ackStart} ms (total ${System.currentTimeMillis() - cbStartMs} ms since START)")
 
             chatService.handleToolApproval(
+                origin = me.rerere.rikkahub.data.ai.tools.ToolCallOrigin.Telegram,
                 conversationId = convId,
                 toolCallId = toolCallId,
                 approved = approved,
@@ -2146,6 +2154,7 @@ class TelegramBotService : Service() {
             "help" to "List every built-in slash command",
             "new" to "Start a fresh conversation (clears history)",
             "stop" to "Cancel the current generation immediately",
+            "estop" to "Emergency stop: refuse new tools, workflows, and sub-agents until cleared in Settings",
             "status" to "Show service state, current model, assistant, and rate limit",
             "model" to "Show or switch the chat model. Usage: /model [name]",
             "ratelimit" to "Show or set the assistant's max output tokens. Usage: /ratelimit [number|clear]",

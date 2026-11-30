@@ -113,6 +113,9 @@ import me.rerere.rikkahub.data.datastore.getCurrentChatModel
 import me.rerere.rikkahub.data.files.FilesManager
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.data.model.bindConfig
+import me.rerere.rikkahub.data.model.getAssistantOf
+import me.rerere.rikkahub.data.model.getChatModelOf
 import me.rerere.rikkahub.data.model.ConversationCompaction
 import me.rerere.rikkahub.data.model.MessageNode
 import me.rerere.rikkahub.data.model.AssistantAffectScope
@@ -814,12 +817,22 @@ class ChatService(
         dispatchNextQueuedMessage(conversationId)
     }
 
-    fun sendMessage(conversationId: Uuid, content: List<UIMessagePart>, answer: Boolean = true) {
+    /**
+     * @param origin who sent this message. It is pinned when this message's turn starts, so
+     *   each turn runs with the rights of the surface that started it. Null keeps the
+     *   conversation's existing pin (headless runs pin themselves at creation).
+     */
+    fun sendMessage(
+        conversationId: Uuid,
+        content: List<UIMessagePart>,
+        answer: Boolean = true,
+        origin: me.rerere.rikkahub.data.ai.tools.ToolCallOrigin? = null,
+    ) {
         if (content.isEmptyInputMessage()) return
         val session = getOrCreateSession(conversationId)
         synchronized(session) {
             if (session.messageQueue.state.value.messages.isEmpty()) session.messageQueue.resume()
-            session.messageQueue.enqueue(content, answer)
+            session.messageQueue.enqueue(content, answer, origin = origin)
             dispatchNextQueuedMessage(conversationId)
         }
     }
@@ -837,7 +850,11 @@ class ChatService(
                 message.parts.any { it is UIMessagePart.Tool && it.isPending }
             }) { context.getString(R.string.chat_page_voice_tools_before_resume) }
             if (session.messageQueue.state.value.messages.isEmpty()) session.messageQueue.resume()
-            session.messageQueue.enqueue(listOf(UIMessagePart.Text(text)), reply = reply)
+            session.messageQueue.enqueue(
+                listOf(UIMessagePart.Text(text)),
+                reply = reply,
+                origin = me.rerere.rikkahub.data.ai.tools.ToolCallOrigin.LocalChat,
+            )
             dispatchNextQueuedMessage(conversationId)
         }
         return reply
@@ -850,16 +867,76 @@ class ChatService(
             if (session.getJob() != null || session.state.value.currentMessages.any { message ->
                     message.parts.any { it is UIMessagePart.Tool && it.isPending }
                 }) return null
-            val next = session.messageQueue.takeNext() ?: return null
+            val next = session.messageQueue.takeNext()
+            if (next == null) {
+                // R14: only notices are waiting. Start a notice-only turn, unless emergency
+                // stop is set: an idle event must not spend tokens while everything is stopped.
+                if (session.messageQueue.shouldStartNoticeTurn() &&
+                    !me.rerere.rikkahub.data.safety.EmergencyStopGate.isStopped()
+                ) {
+                    return sendQueuedNotices(session)
+                }
+                return null
+            }
             session.submittingMessage = next
             return sendQueuedMessage(session, next)
         }
+    }
+
+    /**
+     * R14: hand a runtime event to [conversationId]. A running turn picks it up between steps;
+     * an idle conversation starts a notice-only turn. Nothing in flight is cancelled.
+     * An unsent notice with the same [key] is replaced, so a source can update its status.
+     */
+    fun postNotice(conversationId: Uuid, key: String, notice: UIMessagePart.Notice) {
+        val session = getOrCreateSession(conversationId)
+        synchronized(session) {
+            session.messageQueue.post(key, notice)
+        }
+        dispatchNextQueuedMessage(conversationId)
+    }
+
+    private fun sendQueuedNotices(session: ConversationSession): Job {
+        val conversationId = session.id
+        val job = launchGenerationJob(
+            conversationId = conversationId,
+            keepAliveInBackground = true,
+        ) {
+            try {
+                finishInterruptedPendingTools(conversationId)
+                ensureHydrated(conversationId)
+                // Taken inside the job: a notice posted between dispatch and here still lands.
+                val notices = session.messageQueue.takeNotices()
+                if (notices.isEmpty()) return@launchGenerationJob
+                val current = session.state.value
+                saveConversation(
+                    conversationId,
+                    current.copy(
+                        messageNodes = current.messageNodes + UIMessage(
+                            role = MessageRole.USER,
+                            parts = notices,
+                        ).toMessageNode(),
+                    ),
+                )
+                handleMessageComplete(conversationId)
+                _generationDoneFlow.emit(conversationId)
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                session.messageQueue.pause()
+                addError(e, conversationId, title = context.getString(R.string.error_title_send_message))
+            }
+        }
+        auxJobs.cancelAll(conversationId)
+        session.setJob(job)
+        return job
     }
 
     private fun sendQueuedMessage(session: ConversationSession, queued: QueuedMessage): Job {
         val conversationId = session.id
         val content = queued.parts
         val answer = queued.answer
+        // R12: this message's sender decides the rights of the turn it starts.
+        queued.origin?.let { me.rerere.rikkahub.data.ai.tools.ToolCallOriginResolver.pin(conversationId, it) }
         val job = launchGenerationJob(
             conversationId = conversationId,
             keepAliveInBackground = answer,
@@ -879,7 +956,10 @@ class ChatService(
                 val settings = settingsStore.settingsFlow.first()
                 val assistant = settings.getAssistantById(currentConversation.assistantId)
                     ?: settings.getCurrentAssistant()
-                val processedContent = preprocessUserInputParts(content, assistant)
+                // R14: events that arrived while idle ride along ahead of the user's text, so
+                // the model reads them in arrival order. Only for turns that will be answered.
+                val processedContent = (if (answer) session.messageQueue.takeNotices() else emptyList()) +
+                    preprocessUserInputParts(content, assistant)
 
                 // 添加消息到列表
                 val withUser = currentConversation.copy(
@@ -1151,7 +1231,10 @@ class ChatService(
         answer: String? = null,
         scope: ApprovalScope = ApprovalScope.Once,
         toolName: String? = null,
+        // R12: the surface that approved; the resumed turn runs with its rights.
+        origin: me.rerere.rikkahub.data.ai.tools.ToolCallOrigin? = null,
     ) {
+        origin?.let { me.rerere.rikkahub.data.ai.tools.ToolCallOriginResolver.pin(conversationId, it) }
         val session = getOrCreateSession(conversationId)
         val convMutex = mutexFor(conversationId)
 
@@ -1358,12 +1441,13 @@ class ChatService(
                 }
 
                 val settings = settingsStore.settingsFlow.first()
-                val assistant = settings.getAssistantById(conversation.assistantId) ?: settings.getCurrentAssistant()
-                val model = settings.findModelById(
-                    conversation.chatModelId ?: assistant.chatModelId ?: settings.chatModelId
-                ) ?: return RerunToolResult.Failure("no chat model selected")
+                val pinned = pinConversationConfig(conversationId, conversation, settings)
+                val assistant = settings.getAssistantOf(pinned)
+                val model = settings.findModelById(pinned.chatModelId)
+                    ?: settings.getChatModelOf(pinned)
+                    ?: return RerunToolResult.Failure("no chat model selected")
 
-                val tools = buildToolsForRerun(assistant, conversationId, conversation, model, settings)
+                val tools = buildToolsForRerun(assistant, conversationId, pinned, model, settings)
                 val tool = tools.firstOrNull { it.name == toolPart.toolName }
                     ?: return RerunToolResult.Failure("tool '${toolPart.toolName}' is not available")
 
@@ -1457,7 +1541,7 @@ class ChatService(
             modelCanSeeImages = Modality.IMAGE in model.inputModalities,
         )
         addAll(localTools.getTools(assistant.localTools, invocationCtx))
-        addAll(createWorkspaceToolsIfReady(assistant.workspaceId?.toString(), conversation.workspaceCwd))
+        addAll(createWorkspaceToolsIfReady(assistant.workspaceId?.toString(), conversation.workspaceCwd, conversationId))
         if (assistant.enabledSkills.isNotEmpty()) {
             addAll(
                 createSkillTools(
@@ -1496,12 +1580,14 @@ class ChatService(
         // current-assistant pointer can have moved if the user switched assistants while
         // this generation was queued (multi-assistant crosstalk). Everything downstream
         // (model, memories, tools, sender name) keys off this resolved assistant.
-        val initialConversation = getConversationFlow(conversationId).value
-        val assistant = settings.getAssistantById(initialConversation.assistantId)
-            ?: settings.getCurrentAssistant()
-        val model = settings.findModelById(
-            initialConversation.chatModelId ?: assistant.chatModelId ?: settings.chatModelId
+        val initialConversation = pinConversationConfig(
+            conversationId,
+            getConversationFlow(conversationId).value,
+            settings,
         )
+        val assistant = settings.getAssistantOf(initialConversation)
+        val model = settings.findModelById(initialConversation.chatModelId)
+            ?: settings.getChatModelOf(initialConversation)
             ?: throw IllegalStateException(
                 "No chat model selected. Pick one in Settings → Default models, or send /model in Telegram."
             )
@@ -1530,6 +1616,10 @@ class ChatService(
             model.displayName
         }
         val useExternalWebSearch = shouldUseExternalWebSearch(assistant, model)
+        // R12: resolved ONCE per turn. Reading it per tool call let a send from another
+        // surface (e.g. the in-app chat) change the rights of a turn already running from
+        // Telegram or the web server.
+        val turnOrigin = me.rerere.rikkahub.data.ai.tools.ToolCallOriginResolver.of(conversationId)
 
         val generationResult = runCatching {
             // reset suggestions
@@ -1597,7 +1687,21 @@ class ChatService(
             } else {
                 compactedMessageView!!.messages
             }
+            // R26: only local device tools are subject to exposure narrowing. Search, workspace,
+            // skill and MCP tools pass through untouched. Filled while the tool list is built.
+            val narrowableToolNames = mutableSetOf<String>()
+            me.rerere.rikkahub.data.ai.tools.ToolExposurePlanner
+                .observeQuery(conversationId, latestUserText(messagesForGeneration))
             generationLoop.generateText(
+                takeNotices = {
+                    sessions[conversationId]?.messageQueue?.takeNotices().orEmpty()
+                },
+                toolFilter = { all ->
+                    val exposed = me.rerere.rikkahub.data.ai.tools.ToolExposurePlanner
+                        .exposed(conversationId, all.map { it.name }.filter { it in narrowableToolNames })
+                        .toSet()
+                    all.filter { it.name !in narrowableToolNames || it.name in exposed }
+                },
                 settings = settings,
                 model = model,
                 processingStatus = session.processingStatus,
@@ -1630,11 +1734,14 @@ class ChatService(
                     // ask_user_unavailable. In a headless run (cron / sub-agent) there's nobody to
                     // answer, so it still auto-approves there and falls through to that graceful
                     // envelope instead of hanging the turn.
-                    if (toolName == "ask_user") {
+                    if (me.rerere.rikkahub.data.ai.tools.UntrustedTaint.requiresApproval(conversationId, toolName)) {
+                        false
+                    } else if (toolName == "ask_user") {
                         me.rerere.rikkahub.data.ai.tools.HeadlessConversations
                             .shouldAutoApprove(conversationId)
                     } else {
-                        toolApprovalPreferences.currentYolo() ||
+                        (toolApprovalPreferences.currentYolo() &&
+                            me.rerere.rikkahub.data.ai.tools.OriginPolicy.yoloApplies(turnOrigin)) ||
                             me.rerere.rikkahub.data.ai.tools.HeadlessConversations
                                 .shouldAutoApprove(conversationId) ||
                             me.rerere.rikkahub.data.ai.tools.ToolApprovalAllowList
@@ -1651,6 +1758,7 @@ class ChatService(
                     if (messageRange != null || !settings.enableAutoCompaction) {
                         null
                     } else {
+                        recordProviderUsage(generatedMessages.lastOrNull()?.usage)
                         val actualPromptTokens = generatedMessages.lastOrNull()?.usage
                             ?.promptTokens
                             ?.takeIf { it > 0 }
@@ -1707,11 +1815,24 @@ class ChatService(
                 conversationModeInjectionIds = conversation.modeInjectionIds,
                 conversationLorebookIds = conversation.lorebookIds,
                 workspaceCwd = conversation.workspaceCwd,
-                memories = if (assistant.useGlobalMemory) {
-                    memoryRepository.getGlobalMemories()
-                } else {
-                    memoryRepository.getMemoriesOfAssistant(assistant.id.toString())
+                memories = run {
+                    val memoryScope = if (assistant.useGlobalMemory) {
+                        me.rerere.rikkahub.data.repository.MemoryRepository.GLOBAL_MEMORY_ID
+                    } else {
+                        assistant.id.toString()
+                    }
+                    val userQuery = latestUserText(messagesForGeneration)
+                    me.rerere.rikkahub.data.repository.MemoryRetriever.select(
+                        memories = memoryRepository.getMemoriesOfAssistant(memoryScope),
+                        query = userQuery,
+                        ftsRanking = runCatching {
+                            org.koin.java.KoinJavaComponent.getKoin()
+                                .get<me.rerere.rikkahub.data.db.fts.MemoryFtsIndex>()
+                                .rankedIds(memoryScope, userQuery)
+                        }.getOrNull(),
+                    )
                 },
+                toolOrigin = turnOrigin,
                 inputTransformers = buildList {
                     addAll(inputTransformers)
                     add(templateTransformer)
@@ -1736,8 +1857,11 @@ class ChatService(
                         // gets told it cannot see the image instead of confabulating one.
                         modelCanSeeImages = Modality.IMAGE in model.inputModalities,
                     )
-                    addAll(localTools.getTools(assistant.localTools, invocationCtx))
-                    addAll(createWorkspaceToolsIfReady(assistant.workspaceId?.toString(), conversation.workspaceCwd))
+                    val local = localTools.getTools(assistant.localTools, invocationCtx) +
+                        me.rerere.rikkahub.data.ai.tools.ToolExposurePlanner.requestToolsTool(conversationId)
+                    narrowableToolNames += local.map { it.name }
+                    addAll(local)
+                    addAll(createWorkspaceToolsIfReady(assistant.workspaceId?.toString(), conversation.workspaceCwd, conversationId))
                     if (assistant.enabledSkills.isNotEmpty()) {
                         addAll(
                             createSkillTools(
@@ -2007,7 +2131,11 @@ class ChatService(
         }
     }
 
-    private suspend fun createWorkspaceToolsIfReady(workspaceId: String?, cwd: String? = null): List<Tool> {
+    private suspend fun createWorkspaceToolsIfReady(
+        workspaceId: String?,
+        cwd: String? = null,
+        conversationId: Uuid? = null,
+    ): List<Tool> {
         if (workspaceId.isNullOrBlank()) return emptyList()
         val workspace = workspaceRepository.getById(workspaceId) ?: return emptyList()
         if (workspace.shellStatus != WorkspaceShellStatus.READY.name) {
@@ -2017,7 +2145,28 @@ class ChatService(
             )
             return emptyList()
         }
-        return createWorkspaceTools(workspaceId, workspaceRepository, cwd)
+        // R14: a background command that finishes on its own tells the conversation that
+        // started it, instead of the model having to poll workspace_background_status.
+        val onExit = if (
+            conversationId != null &&
+            me.rerere.rikkahub.data.preferences.ExperimentalFlags.isEnabled(
+                me.rerere.rikkahub.data.preferences.ExperimentalFlags.Flag.EventInbox,
+            )
+        ) {
+            { status: me.rerere.workspace.BackgroundStatus ->
+                postNotice(
+                    conversationId = conversationId,
+                    key = "workspace_bg:$workspaceId:${status.id}",
+                    notice = UIMessagePart.Notice(
+                        title = context.getString(R.string.notice_background_finished, status.command.take(60)),
+                        text = NoticeTexts.backgroundExit(status),
+                    ),
+                )
+            }
+        } else {
+            null
+        }
+        return createWorkspaceTools(workspaceId, workspaceRepository, cwd, onExit)
     }
 
     // ---- 检查无效消息 ----
@@ -2976,6 +3125,39 @@ class ChatService(
 
     // ---- 对话状态更新 ----
 
+    private fun latestUserText(messages: List<UIMessage>): String =
+        messages.lastOrNull { it.role == me.rerere.ai.core.MessageRole.USER }
+            ?.parts?.filterIsInstance<UIMessagePart.Text>()
+            ?.joinToString(" ") { it.text }
+            .orEmpty()
+
+    private fun pinConversationConfig(
+        conversationId: Uuid,
+        conversation: Conversation,
+        settings: Settings,
+    ): Conversation {
+        val pinned = conversation.bindConfig(settings)
+        if (pinned.config != conversation.config) {
+            updateConversation(conversationId, pinned)
+        }
+        return pinned
+    }
+
+    private fun recordProviderUsage(usage: me.rerere.ai.core.TokenUsage?) {
+        if (usage == null) return
+        me.rerere.rikkahub.data.ai.diagnostics.RequestBreakdownLog.recordProviderUsage(
+            promptTokens = usage.promptTokens,
+            completionTokens = usage.completionTokens,
+            cachedTokens = usage.cachedTokens,
+        )
+        runCatching {
+            val dir = java.io.File(context.filesDir, "diagnostics").apply { mkdirs() }
+            java.io.File(dir, "token-capture.jsonl").appendText(
+                "{\"prompt\":${usage.promptTokens},\"completion\":${usage.completionTokens},\"cached\":${usage.cachedTokens}}\n"
+            )
+        }
+    }
+
     private fun updateConversation(conversationId: Uuid, conversation: Conversation) {
         if (conversation.id != conversationId) return
         val session = getOrCreateSession(conversationId)
@@ -3436,6 +3618,72 @@ class ChatService(
         }
 
         updateConversation(conversationId, currentConversation.copy(messageNodes = updatedNodes))
+    }
+
+    init {
+        me.rerere.rikkahub.data.safety.EmergencyStopFiles.restore(context.filesDir)
+    }
+
+    /**
+     * Global kill switch. Sets the gate first, then stops in-process chat jobs and sub-agents.
+     * New workflow fires and tool calls stay refused until [clearEmergencyStop].
+     */
+    suspend fun emergencyStop(): List<me.rerere.rikkahub.data.safety.EmergencyStopReport> {
+        me.rerere.rikkahub.data.safety.EmergencyStopGate.stop()
+        me.rerere.rikkahub.data.safety.EmergencyStopFiles.persist(context.filesDir, stopped = true)
+        val reports = mutableListOf<me.rerere.rikkahub.data.safety.EmergencyStopReport>()
+        val ids = sessions.keys.toList()
+        ids.forEach { id ->
+            val detail = runCatching {
+                stopGeneration(id)
+                "stopped"
+            }.getOrElse { "failed: ${it.message}" }
+            reports += me.rerere.rikkahub.data.safety.EmergencyStopReport("chat:$id", detail)
+        }
+        if (ids.isEmpty()) {
+            reports += me.rerere.rikkahub.data.safety.EmergencyStopReport("chat", "no live sessions")
+        }
+        val subagents = runCatching {
+            org.koin.java.KoinJavaComponent.getKoin()
+                .get<me.rerere.rikkahub.subagent.SubAgentRegistry>()
+                .cancelAllActive()
+        }
+        reports += me.rerere.rikkahub.data.safety.EmergencyStopReport(
+            "subagents",
+            subagents.fold(onSuccess = { "cancelled $it" }, onFailure = { "failed: ${it.message}" }),
+        )
+        val workspaceKills = runCatching {
+            org.koin.java.KoinJavaComponent.getKoin()
+                .get<me.rerere.workspace.WorkspaceManager>()
+                .killEverythingBackground()
+        }
+        reports += me.rerere.rikkahub.data.safety.EmergencyStopReport(
+            "workspace processes",
+            workspaceKills.fold(onSuccess = { "killed $it tree(s)" }, onFailure = { "failed: ${it.message}" }),
+        )
+        me.rerere.rikkahub.data.security.EphemeralSecrets.clearAll()
+        reports += me.rerere.rikkahub.data.safety.EmergencyStopReport(
+            "secrets",
+            "outstanding one-use secrets discarded",
+        )
+        reports += me.rerere.rikkahub.data.safety.EmergencyStopReport(
+            "workflows",
+            "new fires refused until cleared",
+        )
+        reports += me.rerere.rikkahub.data.safety.EmergencyStopReport(
+            "tools",
+            "execution refused until cleared",
+        )
+        return reports
+    }
+
+    fun clearEmergencyStop() {
+        me.rerere.rikkahub.data.safety.EmergencyStopGate.clear()
+        me.rerere.rikkahub.data.safety.EmergencyStopFiles.persist(context.filesDir, stopped = false)
+    }
+
+    fun setDsmlRecoveryEnabled(enabled: Boolean) {
+        me.rerere.rikkahub.data.ai.DsmlRecoveryFlag.enabled = enabled
     }
 
     // 停止当前会话生成任务（不清理会话缓存）

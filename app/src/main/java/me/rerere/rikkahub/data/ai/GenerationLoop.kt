@@ -9,6 +9,8 @@ import android.widget.Toast
 import me.rerere.rikkahub.BuildConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -44,9 +46,12 @@ import me.rerere.ai.ui.ToolApprovalState
 import me.rerere.ai.ui.StreamChunk
 import me.rerere.ai.ui.StreamChunkHandler
 import me.rerere.ai.ui.handleTextGenerationResult
+import me.rerere.ai.ui.expandNotices
 import me.rerere.ai.ui.limitContext
 import me.rerere.ai.util.HttpException
 import me.rerere.ai.util.redactSecrets
+import me.rerere.rikkahub.data.ai.diagnostics.RequestBreakdownLog
+import me.rerere.rikkahub.data.ai.diagnostics.buildRequestBreakdown
 import me.rerere.rikkahub.data.repository.ConversationRepository
 import me.rerere.rikkahub.data.ai.transformers.InputMessageTransformer
 import me.rerere.rikkahub.data.ai.transformers.MessageTransformer
@@ -105,6 +110,22 @@ private fun isCancellationFailure(failure: Throwable): Boolean =
  */
 internal fun shouldReportEmptyGenerationStream(receivedAnyChunk: Boolean): Boolean =
     !receivedAnyChunk
+
+/** A silent tool must not look unexecuted, or the loop re-runs it on the next step. */
+internal const val EMPTY_TOOL_OUTPUT = "(no output)"
+
+/** Merge/consumer failures must not replay the provider request. */
+private class StreamChunkHandlingException(override val cause: Throwable) : RuntimeException(cause)
+
+internal fun normalizeEmptyToolOutput(output: List<UIMessagePart>): List<UIMessagePart> {
+    val hasContent = output.any { part ->
+        when (part) {
+            is UIMessagePart.Text -> part.text.isNotBlank()
+            else -> true
+        }
+    }
+    return if (hasContent) output else listOf(UIMessagePart.Text(EMPTY_TOOL_OUTPUT))
+}
 
 internal fun shouldRetryGenerationStreamFailure(
     failure: Throwable,
@@ -237,6 +258,7 @@ private suspend fun <T> retryGenerationTransportRequest(
         try {
             return request()
         } catch (failure: Throwable) {
+            currentCoroutineContext().ensureActive()
             if (!shouldRetryGenerationStreamFailure(
                     failure = failure,
                     retryAttempt = retryAttempt,
@@ -502,6 +524,13 @@ class GenerationLoop(
         conversationModeInjectionIds: Set<Uuid> = emptySet(),
         conversationLorebookIds: Set<Uuid> = emptySet(),
         workspaceCwd: String? = null,
+        toolOrigin: me.rerere.rikkahub.data.ai.tools.ToolCallOrigin =
+            me.rerere.rikkahub.data.ai.tools.ToolCallOrigin.LocalChat,
+        // Re-evaluated on every step, so a request_tools call widens the next request.
+        // Must only remove tools from the list it is given.
+        toolFilter: (List<Tool>) -> List<Tool> = { it },
+        // R14: drains runtime notices (sub-agent finished, …) waiting for this conversation.
+        takeNotices: () -> List<UIMessagePart.Notice> = { emptyList() },
     ): Flow<GenerationChunk> = flow {
         val provider = model.findProvider(settings.providers) ?: error("Provider not found")
         val providerImpl = providerManager.getProviderByType(provider)
@@ -550,6 +579,21 @@ class GenerationLoop(
                 break
             }
 
+            // R14: deliver events that arrived while tools ran. Only between steps, after a
+            // batch of executed tools, so the model reads them in the order they happened and
+            // a pending approval is never interleaved with an event.
+            messages.lastOrNull()?.takeIf { last ->
+                last.role == MessageRole.ASSISTANT && last.getTools().any { it.isExecuted } &&
+                    last.getTools().none { !it.isExecuted }
+            }?.let { last ->
+                val notices = takeNotices()
+                if (notices.isNotEmpty()) {
+                    Log.i(TAG, "generateText: delivering ${notices.size} notice(s) before step #$stepIndex")
+                    messages = messages.dropLast(1) + last.copy(parts = last.parts + notices)
+                    emit(GenerationChunk.Messages(messages))
+                }
+            }
+
             Log.i(TAG, "streamText: start step #$stepIndex (${model.id})")
 
             val toolsInternal = buildList {
@@ -573,7 +617,9 @@ class GenerationLoop(
                         }
                     ).let(this::addAll)
                 }
-                addAll(tools)
+                val filtered = toolFilter(tools)
+                // Restriction-only guard: a filter can never smuggle in a tool it wasn't given.
+                addAll(filtered.filter { candidate -> tools.any { it.name == candidate.name } })
             }
 
             // Check if we have tool calls ready to continue after user interaction.
@@ -735,6 +781,7 @@ class GenerationLoop(
                 )
                 emit(GenerationChunk.Messages(messages))
 
+                messages = recoverDsmlIfEnabled(messages, toolsInternal.map { it.name }.toSet())
                 val toolCalls = messages.last().getTools().filter { !it.isExecuted }
                 if (toolCalls.isEmpty()) {
                     // no tool calls, break
@@ -760,7 +807,27 @@ class GenerationLoop(
                     // envelope to the model without executing.
                     val hardlineReason = me.rerere.rikkahub.data.ai.tools
                         .HardlineCommandGuard.checkTool(tool.toolName, tool.input)
+                    val selfPreservationReason = me.rerere.rikkahub.data.safety.SelfPreservationPolicy
+                        .check(tool.toolName, tool.input)
+                    val emergencyStopped = me.rerere.rikkahub.data.safety.EmergencyStopGate.isStopped()
+                    val originDenial = me.rerere.rikkahub.data.ai.tools.OriginPolicy.denial(toolOrigin, tool.toolName)
                     val transformed = when {
+                        originDenial != null && tool.approvalState is ToolApprovalState.Auto -> {
+                            Log.w(TAG, "origin-denied ${tool.toolName}: $originDenial")
+                            tool.copy(approvalState = ToolApprovalState.Denied("blocked: $originDenial"))
+                        }
+                        emergencyStopped && tool.approvalState is ToolApprovalState.Auto -> {
+                            Log.w(TAG, "emergency-stop refused ${tool.toolName}")
+                            tool.copy(approvalState = ToolApprovalState.Denied(
+                                "blocked: emergency stop is set. No tool runs until the user clears it."
+                            ))
+                        }
+                        selfPreservationReason != null && tool.approvalState is ToolApprovalState.Auto -> {
+                            Log.w(TAG, "self-preservation blocked ${tool.toolName}: $selfPreservationReason")
+                            tool.copy(approvalState = ToolApprovalState.Denied(
+                                "blocked by safety floor: $selfPreservationReason"
+                            ))
+                        }
                         hardlineReason != null && tool.approvalState is ToolApprovalState.Auto -> {
                             Log.w(TAG, "hardline-blocked ${tool.toolName}: $hardlineReason")
                             tool.copy(approvalState = ToolApprovalState.Denied(
@@ -1059,6 +1126,36 @@ class GenerationLoop(
                             // wall-clock envelope instead of even attempting.
                             val remainingMs = ToolRuntimeLimits.turnBudgetMs -
                                 (android.os.SystemClock.elapsedRealtime() - turnStartMs)
+                            val originDenial = me.rerere.rikkahub.data.ai.tools.OriginPolicy.denial(toolOrigin, tool.toolName)
+                            if (originDenial != null) {
+                                executedTools += markedTool.copy(
+                                    output = listOf(UIMessagePart.Text(json.encodeToString(buildJsonObject {
+                                        put("error", JsonPrimitive("origin_denied"))
+                                        put("detail", JsonPrimitive(originDenial))
+                                    })))
+                                )
+                                return@forEach
+                            }
+                            if (me.rerere.rikkahub.data.safety.EmergencyStopGate.isStopped()) {
+                                executedTools += markedTool.copy(
+                                    output = listOf(UIMessagePart.Text(json.encodeToString(buildJsonObject {
+                                        put("error", JsonPrimitive("emergency_stop"))
+                                        put("detail", JsonPrimitive("emergency stop is set; tool was not executed"))
+                                    })))
+                                )
+                                return@forEach
+                            }
+                            val selfPreservationReason = me.rerere.rikkahub.data.safety.SelfPreservationPolicy
+                                .check(tool.toolName, tool.input)
+                            if (selfPreservationReason != null) {
+                                executedTools += markedTool.copy(
+                                    output = listOf(UIMessagePart.Text(json.encodeToString(buildJsonObject {
+                                        put("error", JsonPrimitive("self_preservation"))
+                                        put("detail", JsonPrimitive(selfPreservationReason))
+                                    })))
+                                )
+                                return@forEach
+                            }
                             val result = if (remainingMs <= 0L) {
                                 Log.w(TAG, "generateText: ${toolDef.name} skipped — wall-clock budget already exceeded")
                                 listOf(UIMessagePart.Text(json.encodeToString(buildJsonObject {
@@ -1084,8 +1181,13 @@ class GenerationLoop(
                             // model can pull the full payload on demand instead of burning
                             // the context window.
                             val hasShellAccess = toolsInternal.any { it.name == "workspace_shell" }
+                            me.rerere.rikkahub.data.ai.tools.UntrustedTaint.markIfUntrusted(conversationId, tool.toolName)
                             executedTools += markedTool.copy(
-                                output = maybeTruncateToolOutput(tool.toolCallId, result, hasShellAccess)
+                                output = maybeTruncateToolOutput(
+                                    tool.toolCallId,
+                                    normalizeEmptyToolOutput(result),
+                                    hasShellAccess,
+                                )
                             )
                         }.onFailure {
                             // runCatching also captures CancellationException (e.g. the user
@@ -1144,7 +1246,11 @@ class GenerationLoop(
             val lastMessage = messages.last()
             val updatedParts = lastMessage.parts.map { part ->
                 if (part is UIMessagePart.Tool) {
-                    executedTools.find { it.toolCallId == part.toolCallId } ?: part
+                    // R15: credentials typed into the call have done their job; keep them out of
+                    // the next request and the final persisted message.
+                    executedTools.find { it.toolCallId == part.toolCallId }
+                        ?.let { it.copy(input = me.rerere.rikkahub.data.security.SecretInputRedactor.redact(it.input)) }
+                        ?: part
                 } else part
             }
             messages = messages.dropLast(1) + lastMessage.copy(parts = updatedParts)
@@ -1283,7 +1389,15 @@ class GenerationLoop(
             // TemplateTransformer) and its stepped truncation (which now preserves
             // prompt caching instead of trimming one message at a time).
             addAll(messages.limitContext(assistant.contextMessageLimit).ageOldToolImages())
-        }.transforms(
+        }
+        RequestBreakdownLog.record(
+            buildRequestBreakdown(
+                messages = internalMessages,
+                tools = tools,
+                memoryChars = if (assistant.enableMemory) memories.sumOf { it.content.length } else 0,
+            )
+        )
+        val transformedMessages = internalMessages.transforms(
             transformers = transformers,
             context = context,
             model = model,
@@ -1293,14 +1407,40 @@ class GenerationLoop(
             conversationLorebookIds = conversationLorebookIds,
             processingStatus = processingStatus,
             workspaceCwd = workspaceCwd,
-        )
+        ).expandNotices().let {
+            // R15: last step of assembly, on the provider copy only. Consumes one-use secret
+            // tokens; the persisted `messages` keep the placeholder.
+            me.rerere.rikkahub.data.security.EphemeralSecrets.materialize(it, conversationId?.toString())
+        }
+        // R11: prune the provider copy (never the persisted conversation) to fit the window.
+        // Runs after transformers so it sees exactly what will be sent. Off by default.
+        val gate = if (
+            me.rerere.rikkahub.data.preferences.ExperimentalFlags.isEnabled(
+                me.rerere.rikkahub.data.preferences.ExperimentalFlags.Flag.ContextGate,
+            )
+        ) {
+            me.rerere.rikkahub.data.ai.context.ProviderContextGate.apply(
+                messages = transformedMessages,
+                contextLength = model.contextLength,
+                maxTokens = assistant.maxTokens,
+                tools = tools,
+            ).also { result ->
+                if (result.trace.changed) {
+                    Log.i(TAG, "context gate: ${result.trace}")
+                }
+                me.rerere.rikkahub.data.ai.context.ProviderContextGateLog.record(result.trace)
+            }
+        } else {
+            null
+        }
+        val providerMessages = gate?.messages ?: transformedMessages
 
         var messages: List<UIMessage> = messages
         val params = TextGenerationParams(
             model = model,
             temperature = assistant.temperature,
             topP = assistant.topP,
-            maxTokens = assistant.maxTokens,
+            maxTokens = gate?.maxTokens ?: assistant.maxTokens,
             maxStreamRetries = if (settings.networkSetting.enableAutoRetry) settings.responseStreamMaxRetries else 0,
             tools = tools,
             reasoningLevel = assistant.reasoningLevel,
@@ -1326,10 +1466,11 @@ class GenerationLoop(
                 )
                 var receivedMeaningfulOutput = false
                 var receivedAnyChunk = false
-                val streamChunkHandler = StreamChunkHandler(model)
+                var streamChunkHandler = StreamChunkHandler(model)
+                val stepStartMessages = messages
                 providerImpl.streamText(
                     providerSetting = provider,
-                    messages = internalMessages,
+                    messages = providerMessages,
                     params = params
                 ).onCompletion { cause ->
                     // Some SSE implementations report an abruptly closed socket through onClosed
@@ -1349,6 +1490,8 @@ class GenerationLoop(
                         )
                     }
                 }.retryWhen { cause, retryAttempt ->
+                    currentCoroutineContext().ensureActive()
+                    if (cause is StreamChunkHandlingException) throw cause.cause
                     val shouldRetry = shouldRetryGenerationStreamFailure(
                         failure = cause,
                         retryAttempt = retryAttempt,
@@ -1359,7 +1502,13 @@ class GenerationLoop(
                         // A new attempt is about to start collecting from scratch: reset the
                         // per-attempt "did anything arrive" flag so onCompletion's transport-failure
                         // check reflects this attempt, not a chunk seen in an earlier one.
+                        // Also drop the partial merge so a retried reply is not concatenated
+                        // onto the failed attempt.
                         receivedAnyChunk = false
+                        receivedMeaningfulOutput = false
+                        messages = stepStartMessages
+                        streamChunkHandler = StreamChunkHandler(model)
+                        onUpdateMessages(messages)
                         val delayMs = generationStreamRetryDelayMs(retryAttempt)
                         processingStatus.value = retryStatusText(
                             context = context,
@@ -1382,7 +1531,12 @@ class GenerationLoop(
                         receivedMeaningfulOutput = true
                         clearRetryStatus(processingStatus)
                     }
-                    messages = streamChunkHandler.handle(messages, it)
+                    try {
+                        messages = streamChunkHandler.handle(messages, it)
+                    } catch (failure: Throwable) {
+                        if (failure is CancellationException) throw failure
+                        throw StreamChunkHandlingException(failure)
+                    }
                     onUpdateMessages(messages)
                 }
             } else {
@@ -1407,7 +1561,7 @@ class GenerationLoop(
                 ) {
                     providerImpl.generateText(
                         providerSetting = provider,
-                        messages = internalMessages,
+                        messages = providerMessages,
                         params = params,
                     )
                 }
@@ -1428,29 +1582,30 @@ class GenerationLoop(
         val nonTextParts = output.filter { it !is UIMessagePart.Text }
         val totalChars = textParts.sumOf { it.text.length }
 
-        if (totalChars <= MAX_TOOL_OUTPUT_CHARS || !hasShellAccess) return output
+        if (totalChars <= me.rerere.rikkahub.data.ai.tools.ToolOutputLimiter.DEFAULT_CAP_CHARS) return output
 
         Log.i(TAG, "maybeTruncateToolOutput: truncating tool $toolCallId output ($totalChars chars)")
-
         val fullText = textParts.joinToString("\n") { it.text }
-        val preview = fullText.take(TOOL_OUTPUT_PREVIEW_CHARS)
+        val outputDir = File(context.filesDir, FileFolders.TOOL_OUTPUTS)
+        val limited = me.rerere.rikkahub.data.ai.tools.ToolOutputLimiter.limit(
+            toolCallId = toolCallId,
+            text = fullText,
+            outputDir = outputDir,
+        )
+        return listOf(UIMessagePart.Text(limited.inline)) + nonTextParts
+    }
 
-        val fileName = "${toolCallId}.txt"
-        val outputDir = File(context.filesDir, FileFolders.TOOL_OUTPUTS).apply { mkdirs() }
-        File(outputDir, fileName).writeText(fullText)
-
-        return listOf(
-            UIMessagePart.Text(
-                buildString {
-                    appendLine("[Tool output truncated: $totalChars characters total]")
-                    appendLine("Full output saved to: /tool_outputs/$fileName")
-                    appendLine("Use shell to read: `cat /tool_outputs/$fileName`")
-                    appendLine("Use shell to search: `grep \"pattern\" /tool_outputs/$fileName`")
-                    appendLine()
-                    append(preview)
-                }
-            )
-        ) + nonTextParts
+    private fun recoverDsmlIfEnabled(messages: List<UIMessage>, allowed: Set<String>): List<UIMessage> {
+        if (!DsmlRecoveryFlag.enabled) return messages
+        val last = messages.lastOrNull() ?: return messages
+        if (last.getTools().isNotEmpty()) return messages
+        val text = last.parts.filterIsInstance<UIMessagePart.Text>().joinToString("\n") { it.text }
+        val recovered = DsmlToolCallRecovery.recover(text, allowed)
+        if (recovered.isEmpty()) return messages
+        val stripped = last.parts.map { part ->
+            if (part is UIMessagePart.Text) part.copy(text = DsmlToolCallRecovery.stripBlocks(part.text)) else part
+        }
+        return messages.dropLast(1) + last.copy(parts = stripped + recovered)
     }
 
 }

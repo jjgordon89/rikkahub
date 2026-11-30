@@ -86,6 +86,7 @@ class RikkaHubApp : Application() {
         // Restore any headless conversation IDs that survived a process kill; must run
         // before any cron worker fires so mark/unmark are consistent.
         HeadlessConversations.init(this)
+        me.rerere.rikkahub.data.preferences.ExperimentalFlags.init(this)
 
         // Sweep orphan headless conversations created by workers that were killed mid-execute.
         sweepOrphanHeadlessConversations()
@@ -291,6 +292,26 @@ class RikkaHubApp : Application() {
                 get<me.rerere.rikkahub.data.agentrun.AgentRunBootRecovery>().runRecovery()
             }.onFailure {
                 Log.w(TAG, "runAgentRunBootRecovery failed", it)
+            }
+            // R13: kill workspace process trees a previous launch left running. Only touches
+            // ledger rows from earlier launches whose PID start time still matches, so a
+            // recycled PID or a command started this launch is never signalled.
+            // R9: keep the periodic memory pass scheduled only while someone opted in.
+            runCatching {
+                val consolidator = get<me.rerere.rikkahub.data.memory.MemoryConsolidator>()
+                if (consolidator.optedIn().isNotEmpty()) {
+                    me.rerere.rikkahub.data.memory.MemoryConsolidationWorker.schedule(this@RikkaHubApp)
+                } else {
+                    me.rerere.rikkahub.data.memory.MemoryConsolidationWorker.cancelPeriodic(this@RikkaHubApp)
+                }
+            }.onFailure {
+                Log.w(TAG, "memory consolidation scheduling failed", it)
+            }
+            runCatching {
+                val reaped = get<me.rerere.workspace.WorkspaceManager>().reapOrphanedExecutions()
+                if (reaped > 0) Log.i(TAG, "reaped $reaped orphaned workspace process tree(s)")
+            }.onFailure {
+                Log.w(TAG, "reapOrphanedExecutions failed", it)
             }
         }
     }

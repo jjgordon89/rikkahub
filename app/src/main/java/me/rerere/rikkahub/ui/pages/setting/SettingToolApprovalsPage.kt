@@ -19,6 +19,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.Button
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -68,6 +69,27 @@ fun SettingToolApprovalsPage() {
     val scope = rememberCoroutineScope()
 
     var pendingYoloEnable by remember { mutableStateOf(false) }
+    var emergencyStopped by remember {
+        mutableStateOf(me.rerere.rikkahub.data.safety.EmergencyStopGate.isStopped())
+    }
+    var dsmlEnabled by remember {
+        mutableStateOf(me.rerere.rikkahub.data.ai.DsmlRecoveryFlag.enabled)
+    }
+    var contextGateEnabled by remember {
+        mutableStateOf(
+            me.rerere.rikkahub.data.preferences.ExperimentalFlags.isEnabled(
+                me.rerere.rikkahub.data.preferences.ExperimentalFlags.Flag.ContextGate,
+            )
+        )
+    }
+    var eventInboxEnabled by remember {
+        mutableStateOf(
+            me.rerere.rikkahub.data.preferences.ExperimentalFlags.isEnabled(
+                me.rerere.rikkahub.data.preferences.ExperimentalFlags.Flag.EventInbox,
+            )
+        )
+    }
+    val chatService: me.rerere.rikkahub.service.ChatService = koinInject()
     if (pendingYoloEnable) {
         AlertDialog(
             onDismissRequest = { pendingYoloEnable = false },
@@ -169,6 +191,116 @@ fun SettingToolApprovalsPage() {
                             checkedTrackColor = MaterialTheme.colorScheme.error.copy(alpha = 0.3f),
                         ) else SwitchDefaults.colors(),
                     )
+                }
+            }
+
+            item {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(
+                            if (emergencyStopped) MaterialTheme.colorScheme.errorContainer
+                            else MaterialTheme.colorScheme.surfaceVariant
+                        )
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = stringResource(R.string.setting_page_emergency_stop),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        text = stringResource(
+                            if (emergencyStopped) R.string.setting_page_emergency_stop_on
+                            else R.string.setting_page_emergency_stop_off
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(onClick = {
+                            scope.launch {
+                                chatService.emergencyStop()
+                                emergencyStopped = true
+                            }
+                        }) {
+                            Text(stringResource(R.string.setting_page_emergency_stop_engage))
+                        }
+                        TextButton(onClick = {
+                            chatService.clearEmergencyStop()
+                            emergencyStopped = false
+                        }) {
+                            Text(stringResource(R.string.setting_page_emergency_stop_clear))
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(stringResource(R.string.setting_page_dsml_recovery), fontWeight = FontWeight.Bold)
+                            Text(
+                                stringResource(R.string.setting_page_dsml_recovery_desc),
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
+                        Switch(
+                            checked = dsmlEnabled,
+                            onCheckedChange = {
+                                dsmlEnabled = it
+                                chatService.setDsmlRecoveryEnabled(it)
+                            },
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(stringResource(R.string.setting_page_context_gate), fontWeight = FontWeight.Bold)
+                            Text(
+                                stringResource(R.string.setting_page_context_gate_desc),
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
+                        Switch(
+                            checked = contextGateEnabled,
+                            onCheckedChange = {
+                                contextGateEnabled = it
+                                me.rerere.rikkahub.data.preferences.ExperimentalFlags.set(
+                                    me.rerere.rikkahub.data.preferences.ExperimentalFlags.Flag.ContextGate,
+                                    it,
+                                )
+                            },
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(stringResource(R.string.setting_page_event_inbox), fontWeight = FontWeight.Bold)
+                            Text(
+                                stringResource(R.string.setting_page_event_inbox_desc),
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
+                        Switch(
+                            checked = eventInboxEnabled,
+                            onCheckedChange = {
+                                eventInboxEnabled = it
+                                me.rerere.rikkahub.data.preferences.ExperimentalFlags.set(
+                                    me.rerere.rikkahub.data.preferences.ExperimentalFlags.Flag.EventInbox,
+                                    it,
+                                )
+                            },
+                        )
+                    }
                 }
             }
 

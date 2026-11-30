@@ -16,11 +16,24 @@ data class QueuedMessage(
     val isEditing: Boolean = false,
     // Optional in-memory observer; null result means the queued message was withdrawn.
     val reply: CompletableDeferred<String?>? = null,
+    // R12: the surface that sent it; pinned when its turn starts. Null keeps the current pin.
+    val origin: me.rerere.rikkahub.data.ai.tools.ToolCallOrigin? = null,
+)
+
+/**
+ * R14: a runtime event waiting to reach the model. [key] names the source, so a later
+ * event from the same source replaces it in place and the source can withdraw it.
+ */
+data class QueuedNotice(
+    val id: Uuid = Uuid.random(),
+    val key: String,
+    val notice: UIMessagePart.Notice,
 )
 
 data class MessageQueueState(
     val messages: List<QueuedMessage> = emptyList(),
     val paused: Boolean = false,
+    val notices: List<QueuedNotice> = emptyList(),
 )
 
 internal fun unreferencedQueuedAttachmentUrls(
@@ -42,7 +55,12 @@ class MessageQueue {
     val state = mutableState.asStateFlow()
 
     @Synchronized
-    fun enqueue(parts: List<UIMessagePart>, answer: Boolean = true, reply: CompletableDeferred<String?>? = null) {
+    fun enqueue(
+        parts: List<UIMessagePart>,
+        answer: Boolean = true,
+        reply: CompletableDeferred<String?>? = null,
+        origin: me.rerere.rikkahub.data.ai.tools.ToolCallOrigin? = null,
+    ) {
         if (parts.isEmptyInputMessage()) {
             reply?.complete(null)
             return
@@ -52,8 +70,49 @@ class MessageQueue {
                 parts = parts.toList(),
                 answer = answer,
                 reply = reply,
+                origin = origin,
             ),
         )
+    }
+
+    /** Queue a notice; an unsent notice with the same [key] is replaced in place. */
+    @Synchronized
+    fun post(key: String, notice: UIMessagePart.Notice) {
+        val notices = state.value.notices
+        val index = notices.indexOfFirst { it.key == key }
+        mutableState.value = state.value.copy(
+            notices = if (index == -1) {
+                notices + QueuedNotice(key = key, notice = notice)
+            } else {
+                notices.toMutableList().apply { set(index, get(index).copy(notice = notice)) }
+            },
+        )
+    }
+
+    /** Drop an unsent notice. Notices already delivered are part of history and stay. */
+    @Synchronized
+    fun withdraw(key: String) {
+        mutableState.value = state.value.copy(notices = state.value.notices.filterNot { it.key == key })
+    }
+
+    /**
+     * Take every waiting notice, in arrival order. Not blocked by [pause]: pause stops new
+     * turns from starting, but a turn already running should still hear about events.
+     */
+    @Synchronized
+    fun takeNotices(): List<UIMessagePart.Notice> {
+        val notices = state.value.notices
+        if (notices.isEmpty()) return emptyList()
+        mutableState.value = state.value.copy(notices = emptyList())
+        return notices.map { it.notice }
+    }
+
+    /** True when only notices are waiting and a notice-only turn may start. */
+    @Synchronized
+    fun shouldStartNoticeTurn(): Boolean {
+        val current = state.value
+        return !current.paused && current.notices.isNotEmpty() &&
+            current.messages.none { !it.isEditing }
     }
 
     @Synchronized
