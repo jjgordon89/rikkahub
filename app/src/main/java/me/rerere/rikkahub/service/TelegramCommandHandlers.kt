@@ -62,6 +62,16 @@ internal suspend fun TelegramBotService.handleBuiltInCommand(
         "/help", "/?" -> { sendHelp(m.chatId); true }
         "/new", "/reset", "/clear" -> { handleResetCommand(m.chatId); true }
         "/stop", "/cancel" -> { handleStopCommand(m.chatId); true }
+        "/estop" -> {
+            val reports = chatService.emergencyStop()
+            try {
+                client.sendMessage(
+                    m.chatId,
+                    "Emergency stop set. " + reports.joinToString("; ") { "${it.name}: ${it.detail}" },
+                )
+            } catch (_: Throwable) {}
+            true
+        }
         "/status" -> { handleStatusCommand(m.chatId); true }
         "/model" -> { handleModelCommand(m.chatId, arg); true }
         "/ratelimit" -> { handleRateLimitCommand(m.chatId, arg); true }

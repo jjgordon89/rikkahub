@@ -30,6 +30,29 @@ class SubAgentRegistry {
      */
     private val activeJobs: ConcurrentHashMap<String, Job> = ConcurrentHashMap()
 
+    /**
+     * Insert [run] as PENDING only if both caps still have room. The check and the insert
+     * happen in one [MutableStateFlow.update], so two parallel dispatches cannot both pass
+     * a cap they read a moment earlier.
+     */
+    fun tryReserve(run: SubAgentRun, globalCap: Int, assistantCap: Int): Boolean {
+        var reserved = false
+        _runs.update { current ->
+            val active = current.values.filter {
+                it.status == SubAgentStatus.RUNNING || it.status == SubAgentStatus.PENDING
+            }
+            val assistantActive = active.count { it.parentAssistantId == run.parentAssistantId }
+            if (active.size >= globalCap || assistantActive >= assistantCap) {
+                reserved = false
+                current
+            } else {
+                reserved = true
+                pruneIfNeeded(current) + (run.id to run)
+            }
+        }
+        return reserved && _runs.value[run.id]?.status == SubAgentStatus.PENDING
+    }
+
     fun addPending(run: SubAgentRun, job: Job? = null) {
         _runs.update { current ->
             val pruned = pruneIfNeeded(current)
@@ -75,9 +98,21 @@ class SubAgentRegistry {
      * fires) so we don't double-write.
      */
     fun requestCancel(id: String): Boolean {
-        val job = activeJobs.remove(id) ?: return false
-        job.cancel()
-        return true
+        var cancellable = false
+        _runs.update { current ->
+            val existing = current[id] ?: return@update current
+            if (existing.status != SubAgentStatus.RUNNING && existing.status != SubAgentStatus.PENDING) {
+                return@update current
+            }
+            cancellable = true
+            current + (id to existing.copy(
+                status = SubAgentStatus.CANCELLED,
+                finishedAtMs = System.currentTimeMillis(),
+                error = existing.error ?: "cancelled",
+            ))
+        }
+        activeJobs.remove(id)?.cancel()
+        return cancellable
     }
 
     /**
@@ -85,6 +120,14 @@ class SubAgentRegistry {
      * Telegram /stop handler and the in-app stop button so a single tick takes down the
      * parent generation AND all of its sub-agents. Returns the count cancelled.
      */
+    fun cancelAllActive(): Int {
+        val ids = _runs.value.values
+            .filter { it.status == SubAgentStatus.RUNNING || it.status == SubAgentStatus.PENDING }
+            .map { it.id }
+        ids.forEach { requestCancel(it) }
+        return ids.size
+    }
+
     fun cancelAllForParent(parentChatId: String): Int {
         var count = 0
         val toCancel = _runs.value.values

@@ -69,10 +69,19 @@ class SubAgentRegistryTest {
         assertEquals(1, r.activeCountForAssistant("asst-2"))
     }
 
-    @Test fun `requestCancel returns false when no job registered`() {
+    @Test fun `requestCancel finalises a pending run that has not started a job`() {
         val r = SubAgentRegistry()
-        r.addPending(makeRun("a"))  // no Job
+        r.addPending(makeRun("a"))
+        assertTrue(r.requestCancel("a"))
+        assertEquals(SubAgentStatus.CANCELLED, r.get("a")?.status)
         assertFalse(r.requestCancel("a"))
+    }
+
+    @Test fun `tryReserve rejects the second run once the cap is full`() {
+        val r = SubAgentRegistry()
+        assertTrue(r.tryReserve(makeRun("a", parentAssistant = "asst"), globalCap = 1, assistantCap = 1))
+        assertFalse(r.tryReserve(makeRun("b", parentAssistant = "asst"), globalCap = 1, assistantCap = 1))
+        assertEquals(1, r.globalActiveCount())
     }
 
     @Test fun `cancelAllForParent returns count of cancellable jobs`() {

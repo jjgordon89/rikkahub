@@ -116,6 +116,9 @@ class WorkflowEngine(
     }
 
     private suspend fun fireLocked(workflowId: String): FireOutcome {
+        if (me.rerere.rikkahub.data.safety.EmergencyStopGate.isStopped()) {
+            return FireOutcome(WorkflowRunStatus.SKIPPED_DISABLED, "emergency_stop", "")
+        }
         val firedAtMs = System.currentTimeMillis()
         val started = System.nanoTime()
         val loaded = repository.getById(workflowId)
