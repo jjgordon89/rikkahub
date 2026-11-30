@@ -23,6 +23,35 @@ class SchemaSanitizerTest {
 
     private fun sanitize(json: String) = Json.parseToJsonElement(json).sanitizeForGeminiSchema()
 
+    /**
+     * Upstream 4391d5a5e added `propertyNames` to its Gemini blocklist after a 400. The fork's
+     * allowlist already drops it, at any depth; this pins that so the upstream fix stays
+     * unnecessary here.
+     */
+    @Test
+    fun `propertyNames is dropped at the root and in nested objects`() {
+        val result = sanitize(
+            """
+            {
+              "type": "object",
+              "propertyNames": {"pattern": "^[a-z]+$"},
+              "properties": {
+                "tags": {
+                  "type": "object",
+                  "propertyNames": {"maxLength": 8},
+                  "properties": {}
+                }
+              }
+            }
+            """.trimIndent()
+        ).jsonObject
+
+        assertNull(result["propertyNames"])
+        val tags = result["properties"]!!.jsonObject["tags"]!!.jsonObject
+        assertNull(tags["propertyNames"])
+        assertEquals("object", tags["type"]?.jsonPrimitive?.content)
+    }
+
     @Test
     fun `unknown vendor and json-schema-only keys are stripped`() {
         val result = sanitize(

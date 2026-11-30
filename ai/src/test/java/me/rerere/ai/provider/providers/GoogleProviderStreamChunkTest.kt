@@ -8,6 +8,7 @@ import me.rerere.ai.ui.UIMessagePart
 import okhttp3.OkHttpClient
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 
@@ -93,15 +94,23 @@ class GoogleProviderStreamChunkTest {
         assertEquals("SAFETY", chunk.choices[0].finishReason)
     }
 
+    /**
+     * Originally (98e3ec73c) this asserted the part was dropped; the point was that it must not
+     * throw and stall Cloud Code Assist. Upstream 2898c3dea keeps the signature instead, as an
+     * empty text part carrying it, because Gemini rejects the next tool-calling turn when a
+     * thoughtSignature is not sent back. The UI hides empty text (ChatMessageCot).
+     */
     @Test
-    fun `a signature-only thought part with no text is skipped without throwing`() {
+    fun `a signature-only thought part does not throw and keeps its signature`() {
         val chunk = parse(
             """{"candidates":[{"content":{"role":"model","parts":[
                 {"thought":true,"thoughtSignature":"sig-1"}
             ]}}]}"""
         )
         val delta = requireNotNull(requireNotNull(chunk).choices[0].delta)
-        assertEquals(0, delta.parts.size)
+        val part = delta.parts.single() as me.rerere.ai.ui.UIMessagePart.Text
+        assertEquals("", part.text)
+        assertTrue(part.metadata.toString().contains("sig-1"))
     }
 
     @Test
