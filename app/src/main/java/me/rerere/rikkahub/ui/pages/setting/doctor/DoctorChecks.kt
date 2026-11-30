@@ -1779,7 +1779,71 @@ class DoctorChecks(
             else "${enabled.size} tool group(s) enabled.",
             severity = if (enabled.isEmpty()) Severity.WARN else Severity.INFO,
         ),
+        executionLedgerCheck(),
+        contextGateCheck(),
+        requestCostCheck(),
     )
+
+    /** R13: workspace commands whose recorded PID no longer has the recorded start time. */
+    private fun executionLedgerCheck(): DoctorCheck {
+        val status = runCatching {
+            org.koin.java.KoinJavaComponent.getKoin()
+                .get<me.rerere.workspace.WorkspaceManager>()
+                .executionLedgerStatus()
+        }.getOrNull()
+        val (tracked, alive) = status ?: (0 to 0)
+        return DoctorCheck(
+            id = "diag.exec_ledger",
+            category = DoctorCategory.Diagnostics,
+            label = context.getString(R.string.doctor_check_exec_ledger),
+            detail = context.getString(R.string.doctor_detail_exec_ledger, tracked, alive, tracked - alive),
+            // A stale row is harmless (it is skipped on reap), but many suggest exits are not
+            // being recorded, so surface it.
+            severity = if (tracked - alive > 4) Severity.WARN else Severity.INFO,
+        )
+    }
+
+    /** R11: is the context gate on, and how often has it pruned recently. */
+    private fun contextGateCheck(): DoctorCheck {
+        val on = me.rerere.rikkahub.data.preferences.ExperimentalFlags.isEnabled(
+            me.rerere.rikkahub.data.preferences.ExperimentalFlags.Flag.ContextGate,
+        )
+        val traces = me.rerere.rikkahub.data.ai.context.ProviderContextGateLog.snapshot()
+        val overflowed = traces.count { it.overflow }
+        return DoctorCheck(
+            id = "diag.context_gate",
+            category = DoctorCategory.Diagnostics,
+            label = context.getString(R.string.doctor_check_context_gate),
+            detail = if (on) {
+                context.getString(R.string.doctor_detail_context_gate_on, traces.count { it.changed }, traces.size, overflowed)
+            } else {
+                context.getString(R.string.doctor_detail_context_gate_off)
+            },
+            severity = if (overflowed > 0) Severity.WARN else Severity.INFO,
+        )
+    }
+
+    /** R27: per-request estimates plus provider-reported cache hits since app start. */
+    private fun requestCostCheck(): DoctorCheck {
+        val recent = me.rerere.rikkahub.data.ai.diagnostics.RequestBreakdownLog.snapshot()
+        val detail = if (recent.isEmpty()) {
+            context.getString(R.string.doctor_detail_request_cost_empty)
+        } else {
+            val avgInput = recent.sumOf { it.estimatedInputTokens } / recent.size
+            val avgSchemas = recent.sumOf { me.rerere.rikkahub.data.ai.diagnostics.estimateTokens(it.toolSchemaChars) } / recent.size
+            val prompt = recent.sumOf { it.promptTokens ?: 0 }
+            val cached = recent.sumOf { it.cachedTokens ?: 0 }
+            val cacheText = if (prompt > 0) "${cached * 100 / prompt}%" else "—"
+            context.getString(R.string.doctor_detail_request_cost, recent.size, avgInput, avgSchemas, cacheText)
+        }
+        return DoctorCheck(
+            id = "diag.request_cost",
+            category = DoctorCategory.Diagnostics,
+            label = context.getString(R.string.doctor_check_request_cost),
+            detail = detail,
+            severity = Severity.INFO,
+        )
+    }
 
     private fun directorySize(dir: File): Long = runCatching {
         if (!dir.exists()) return@runCatching 0L

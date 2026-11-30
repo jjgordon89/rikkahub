@@ -69,6 +69,10 @@ class BugReportBuilder(private val context: Context) {
         append("Device: ${Build.MANUFACTURER} ${Build.MODEL} (${Build.DEVICE})\n")
         append("Android: ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT})\n")
         append("Locale: ${Locale.getDefault()}\n")
+        append("Experimental flags: ")
+        append(me.rerere.rikkahub.data.preferences.ExperimentalFlags.snapshot().entries.joinToString { "${it.key}=${it.value}" })
+        append("\n")
+        append("Emergency stop: ${me.rerere.rikkahub.data.safety.EmergencyStopGate.isStopped()}\n")
         append("Timezone: ${java.util.TimeZone.getDefault().id}\n")
         append("Generated at: ${Date()}\n")
     }
