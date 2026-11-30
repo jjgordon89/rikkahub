@@ -718,7 +718,7 @@ private fun ok() = listOf(UIMessagePart.Text("ok"))
 
 private fun assistant(vararg parts: UIMessagePart) = UIMessage(role = MessageRole.ASSISTANT, parts = parts.toList())
 
-private fun UIMessage.tool(id: String) = getTools().single { it.toolCallId == id }
+internal fun UIMessage.tool(id: String) = getTools().single { it.toolCallId == id }
 
 private fun UIMessage.texts() = parts.filterIsInstance<UIMessagePart.Text>().map { it.text }
 
