@@ -111,23 +111,25 @@ Any schema bump **must** update all four places together:
 
 ### Priority Low-Conflict Candidate Fixes (Cherry-Pick Track)
 
+Applied 2026-11-30 on branch `phase-4/upstream-sync` with `git cherry-pick -x`: 13 picked, 1 not needed, 2 deferred, 1 awaiting a decision. Verified after the sync: `:ai` 325/325; `:app` 1764 run with the same 77 Windows-host failures; `:workspace` the same 6 `/bin/sh` failures.
+
 | Commit | Area | Summary | Conflict Risk | Status |
 |---|---|---|---|---|
-| `1575d179d` | `:ai` (OpenAI) | Handle empty `role` from relay endpoints without crashing | Low | Candidate |
-| `240deb5fe` | `:ai` (OpenAI) | Handle `null` lines / elements in SSE stream decoding | Low | Candidate |
-| `5ac149b9b` | `:ai` (Responses) | Fallback to `call_id`/`output_index` when `item_id` is missing | Low | Candidate |
-| `a6dbb8cd2` | `:ai` (Responses) | Explicitly disable `strict` on function tools so optional fields pass | Low | Candidate |
-| `675e59f0d` | `:ai` (Responses) | Attach server `function_call_output` to avoid duplicate client execution | Low–Med | Candidate |
-| `e1667163c` | `:ai` (Claude) | Fix thinking-block signature verification on multi-turn replay | Low | Candidate |
-| `d3ef8174b` | `:ai` (Mistral) | Fix 422 on multi-turn reasoning conversations | Low | Candidate |
-| `2898c3dea` | `:ai` (Google) | Support standalone `thoughtSignature` parts from Gemini | Low | Candidate |
-| `fbfb9926f` | `:ai` (Google) | Fallback to `modelId` when `displayName` is missing | Low | Candidate |
-| `4391d5a5e` | `:ai` (Google) | Filter incompatible `propertyNames` from tool parameter schemas | Low | Candidate |
-| `9dcb4fa44` | `:ai` | Don't confuse model param counts (`8b`, `32k`) with version numbers | Low | Candidate |
-| `ae599e8d7` | `:ai` | Cache compressed historical images across steps | Low | Candidate |
-| `942e09453` | `:app` (R8) | Keep `java.beans` classes referenced by SnakeYAML for release builds | Low | Candidate |
-| `c907608bc` | `:app` (MCP) | Bump MCP SDK to `0.15.0-rikka.4` for non-standard schemas | Low–Med | Candidate |
-| `cf79246bf` | `:app` (MCP) | Inline `$ref` / `$defs` in tool `inputSchema` to avoid HTTP 400 | Low | Candidate |
-| `27ef05ede` | `:workspace` | Reap orphan shell child processes on timeout or cancellation | Medium | Candidate |
-| `bf8ff5a27` | `:workspace` | Bump `proot` to `5.1.107.96` for Ubuntu 26.04 `rust-coreutils` | Low | Candidate |
+| `1575d179d` | `:ai` (OpenAI) | Handle empty `role` from relay endpoints without crashing | Low | Picked (`2c2bdf2e9`) |
+| `240deb5fe` | `:ai` (OpenAI) | Handle `null` lines / elements in SSE stream decoding | Low | Picked (`3984e575f`) |
+| `5ac149b9b` | `:ai` (Responses) | Fallback to `call_id`/`output_index` when `item_id` is missing | Low | Picked (`27b20af24`) |
+| `a6dbb8cd2` | `:ai` (Responses) | Explicitly disable `strict` on function tools so optional fields pass | Low | Picked (`0f20c2572`) |
+| `675e59f0d` | `:ai` (Responses) | Attach server `function_call_output` to avoid duplicate client execution | Low–Med | Picked (`4b236deab`) |
+| `e1667163c` | `:ai` (Claude) | Fix thinking-block signature verification on multi-turn replay | Low | Picked (`3d0d2d5fd`); its test needed `kotlinx-coroutines-test` (`28a1a4068`) |
+| `d3ef8174b` | `:ai` (Mistral) | Fix 422 on multi-turn reasoning conversations | Low | **Deferred to R17**: 11 conflict hunks in the fork's reworked `ChatCompletionsAPI` |
+| `2898c3dea` | `:ai` (Google) | Support standalone `thoughtSignature` parts from Gemini | Low | Picked with resolution (`73175d565`): kept fork logging on unknown parts; dropped upstream's Notice-in-thinking-block branch (fork renders notices as cards); fork test updated to keep the signature (`fa83f2b67`) |
+| `fbfb9926f` | `:ai` (Google) | Fallback to `modelId` when `displayName` is missing | Low | Picked (`ae0f0adcd`) |
+| `4391d5a5e` | `:ai` (Google) | Filter incompatible `propertyNames` from tool parameter schemas | Low | **Not needed**: fork's allowlist sanitizer already drops `propertyNames`; pinned by a test (`fa83f2b67`) |
+| `9dcb4fa44` | `:ai` | Don't confuse model param counts (`8b`, `32k`) with version numbers | Low | Picked (`8129d6733`) |
+| `ae599e8d7` | `:ai` | Cache compressed historical images across steps | Low | Picked with import-only resolution (`77f6d2074`) |
+| `942e09453` | `:app` (R8) | Keep `java.beans` classes referenced by SnakeYAML for release builds | Low | Picked (`246af351e`) |
+| `c907608bc` | `:app` (MCP) | Bump MCP SDK to `0.15.0-rikka.4` for non-standard schemas | Low–Med | **Needs owner decision**: swaps the MCP SDK to upstream's JitPack build `com.github.rikkahub.mcp-kotlin-sdk` (supply-chain change) |
+| `cf79246bf` | `:app` (MCP) | Inline `$ref` / `$defs` in tool `inputSchema` to avoid HTTP 400 | Low | Picked (`616bfef89`) |
+| `27ef05ede` | `:workspace` | Reap orphan shell child processes on timeout or cancellation | Medium | **Deferred to R16**: written against upstream's reworked background-shell layer. Background tree-kill is covered by R13; foreground timeout orphans are not |
+| `bf8ff5a27` | `:workspace` | Bump `proot` to `5.1.107.96` for Ubuntu 26.04 `rust-coreutils` | Low | Picked (`f50024b4a`) |
 | `e10e10433`, `9c5331d4a` | `:ai` / `:app` | Agent loop extraction (`AgentLoop`, `ChatRequestFactory`) | High | **Deferred to R17** |
