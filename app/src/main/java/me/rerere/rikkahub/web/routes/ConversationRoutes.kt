@@ -283,7 +283,14 @@ fun Route.conversationRoutes(
                 modeInjectionIds = request.modeInjectionIds,
                 lorebookIds = request.lorebookIds,
             )
-            chatService.sendMessage(uuid, request.parts, answer = true)
+            // R12: a web-server turn gets WebServer rights (no YOLO, no privileged tools), even
+            // in a conversation that was last driven from the app.
+            chatService.sendMessage(
+                uuid,
+                request.parts,
+                answer = true,
+                origin = me.rerere.rikkahub.data.ai.tools.ToolCallOrigin.WebServer,
+            )
 
             call.respond(HttpStatusCode.Accepted, mapOf("status" to "accepted"))
         }
@@ -346,6 +353,10 @@ fun Route.conversationRoutes(
             val message = node?.messages?.find { it.id == messageId }
                 ?: throw NotFoundException("Message not found")
 
+            me.rerere.rikkahub.data.ai.tools.ToolCallOriginResolver.pin(
+                uuid,
+                me.rerere.rikkahub.data.ai.tools.ToolCallOrigin.WebServer,
+            )
             chatService.regenerateAtMessage(uuid, message)
             call.respond(HttpStatusCode.Accepted, mapOf("status" to "accepted"))
         }
@@ -368,6 +379,11 @@ fun Route.conversationRoutes(
                 "chat" -> me.rerere.rikkahub.service.ChatService.ApprovalScope.ChatScope
                 else -> me.rerere.rikkahub.service.ChatService.ApprovalScope.Once
             }
+            // R12: the turn this approval resumes runs with web-server rights.
+            me.rerere.rikkahub.data.ai.tools.ToolCallOriginResolver.pin(
+                uuid,
+                me.rerere.rikkahub.data.ai.tools.ToolCallOrigin.WebServer,
+            )
             chatService.handleToolApproval(
                 conversationId = uuid,
                 toolCallId = request.toolCallId,

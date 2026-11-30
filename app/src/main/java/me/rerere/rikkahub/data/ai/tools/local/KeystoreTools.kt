@@ -313,9 +313,14 @@ fun keystoreEncryptTool(): Tool = Tool(
 
 // ---------- keystore_decrypt ----------
 
-fun keystoreDecryptTool(): Tool = Tool(
+fun keystoreDecryptTool(
+    invocationContext: me.rerere.rikkahub.data.ai.tools.ToolInvocationContext =
+        me.rerere.rikkahub.data.ai.tools.ToolInvocationContext.EMPTY,
+): Tool = Tool(
     name = "keystore_decrypt",
-    description = "Decrypt base64 ciphertext with an AES-256-GCM keystore key and its IV. Returns {plaintext_b64}.",
+    description = "Decrypt base64 ciphertext with an AES-256-GCM keystore key and its IV. Returns {plaintext_b64}. " +
+        "The plaintext is shown to you once, in your next step only, and is never saved: read it then. " +
+        "Later it appears as [SECRET_REVEALED:…] or [SECRET_EPHEMERAL_EXPIRED]; decrypt again if you need it.",
     parameters = {
         InputSchema.Obj(
             properties = buildJsonObject {
@@ -346,8 +351,16 @@ fun keystoreDecryptTool(): Tool = Tool(
                 )
             }
             val plaintext = cipher.doFinal(b64decode(ciphertextB64))
+            // R15: never put the plaintext in the result. It is swapped into the next provider
+            // request only, and the stored transcript keeps this placeholder.
+            val placeholder = me.rerere.rikkahub.data.security.EphemeralSecrets.issue(
+                conversationId = invocationContext.callerConversationId,
+                value = b64encode(plaintext).toCharArray(),
+            )
+            plaintext.fill(0)
             listOf(UIMessagePart.Text(buildJsonObject {
-                put("plaintext_b64", b64encode(plaintext))
+                put("plaintext_b64", placeholder)
+                put("ephemeral", true)
             }.toString()))
         } catch (e: IllegalArgumentException) {
             ksErr("ciphertext_b64 or iv_b64 is not valid base64")

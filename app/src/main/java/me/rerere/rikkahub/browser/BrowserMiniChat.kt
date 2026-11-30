@@ -164,6 +164,7 @@ fun BrowserMiniChat(
                     chatService.sendMessage(
                         conversationId = conversationId,
                         content = listOf(UIMessagePart.Text(text)),
+                        origin = me.rerere.rikkahub.data.ai.tools.ToolCallOrigin.LocalChat,
                     )
                 },
                 onCollapse = { expanded = false },

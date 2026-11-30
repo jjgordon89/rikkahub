@@ -1035,7 +1035,7 @@ class LocalTools(
             tools.add(me.rerere.rikkahub.data.ai.tools.local.keystoreSignTool())
             tools.add(me.rerere.rikkahub.data.ai.tools.local.keystoreVerifyTool())
             tools.add(me.rerere.rikkahub.data.ai.tools.local.keystoreEncryptTool())
-            tools.add(me.rerere.rikkahub.data.ai.tools.local.keystoreDecryptTool())
+            tools.add(me.rerere.rikkahub.data.ai.tools.local.keystoreDecryptTool(invocationContext))
             tools.add(me.rerere.rikkahub.data.ai.tools.local.keystoreDeleteKeyTool())
             tools.add(me.rerere.rikkahub.data.ai.tools.local.keystoreListKeysTool())
         }
