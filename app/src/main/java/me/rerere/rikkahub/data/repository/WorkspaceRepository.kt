@@ -324,6 +324,7 @@ class WorkspaceRepository(
         id: String,
         command: String,
         cwd: String = "",
+        onExit: ((BackgroundStatus) -> Unit)? = null,
     ): BackgroundStatus {
         val workspace = dao.getById(id) ?: error("Workspace not found: $id")
         // 与 executeCommand 用 runInterruptible 相反: 那里取消即意味着杀掉前台进程, 这里
@@ -333,7 +334,7 @@ class WorkspaceRepository(
         // 不可被取消、结果不会被丢弃；Dispatchers.IO 仍然只是把阻塞的进程启动挪到后台线程。
         return withContext(NonCancellable + Dispatchers.IO) {
             manager.ensureWorkspace(workspace.root)
-            manager.startBackground(workspace.root, command, cwd)
+            manager.startBackground(workspace.root, command, cwd, onExit)
         }
     }
 

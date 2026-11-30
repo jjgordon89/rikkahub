@@ -45,6 +45,8 @@ suspend fun createWorkspaceTools(
     workspaceId: String?,
     workspaceRepository: WorkspaceRepository,
     cwd: String? = null,
+    /** R14: told when a workspace_run_background command exits on its own. */
+    onBackgroundExit: ((me.rerere.workspace.BackgroundStatus) -> Unit)? = null,
 ): List<Tool> {
     if (workspaceId.isNullOrBlank()) return emptyList()
     val approvalOverrides = workspaceRepository.getById(workspaceId)?.toolApprovalOverrides().orEmpty()
@@ -59,7 +61,7 @@ suspend fun createWorkspaceTools(
         createCreateFolderTool(workspaceId, ::needsApproval, workspaceRepository),
         createReadFolderTool(workspaceId, ::needsApproval, workspaceRepository),
         createShellTool(workspaceId, ::needsApproval, workspaceRepository, shellCwd),
-        createRunBackgroundTool(workspaceId, ::needsApproval, workspaceRepository, shellCwd),
+        createRunBackgroundTool(workspaceId, ::needsApproval, workspaceRepository, shellCwd, onBackgroundExit),
         createBackgroundStatusTool(workspaceId, ::needsApproval, workspaceRepository),
         createBackgroundKillTool(workspaceId, ::needsApproval, workspaceRepository),
     )
@@ -341,6 +343,7 @@ private fun createRunBackgroundTool(
     needsApproval: (String) -> Boolean,
     workspaceRepository: WorkspaceRepository,
     defaultCwd: String? = null,
+    onExit: ((me.rerere.workspace.BackgroundStatus) -> Unit)? = null,
 ) = Tool(
     name = "workspace_run_background",
     description = buildString {
@@ -382,7 +385,7 @@ private fun createRunBackgroundTool(
         val command = params.string("command") ?: error("command is required")
         val cwd = (params.string("cwd") ?: defaultCwd.orEmpty())
             .removePrefix("/workspace/").removePrefix("/workspace")
-        val status = workspaceRepository.startBackground(workspaceId, command, cwd)
+        val status = workspaceRepository.startBackground(workspaceId, command, cwd, onExit)
         listOf(
             UIMessagePart.Text(
                 buildJsonObject {

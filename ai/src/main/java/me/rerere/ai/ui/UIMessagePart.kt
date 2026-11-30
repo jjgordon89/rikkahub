@@ -237,4 +237,23 @@ sealed class UIMessagePart {
             )
         }
     }
+
+    /**
+     * A runtime event the model should hear about, e.g. a background sub-agent finished.
+     *
+     * Stored in the conversation like any other part: appended to the running assistant
+     * message when picked up between steps, or saved in a user message when it starts a turn.
+     * [me.rerere.ai.ui.expandNotices] turns each one into its own user message only when the
+     * request is assembled, so the stored prefix never changes and prompt caches still hit.
+     * [title] is for the UI; [text] is what the model reads.
+     *
+     * Adapted from upstream RikkaHub (AGPL-3.0).
+     */
+    @Serializable
+    @SerialName("notice")
+    data class Notice(
+        val title: String,
+        val text: String,
+        override var metadata: JsonObject? = null,
+    ) : UIMessagePart()
 }

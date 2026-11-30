@@ -11,9 +11,38 @@ class WorkspaceManager(
     private val config: WorkspaceConfig = WorkspaceConfig(),
     private val shellRunner: WorkspaceShellRunner = HostShellRunner(),
     private val bindMounts: List<WorkspaceBindMount> = emptyList(),
+    /**
+     * R13: when set, background commands get PID + start-time identity, tree kills, and a
+     * ledger at this path so [reapOrphanedExecutions] can clean up after a process death.
+     * Null (tests, legacy callers) keeps the old leader-only destroyForcibly behaviour.
+     */
+    executionLedgerFile: File? = null,
 ) {
     private val fileSystem = WorkspaceFileSystem(config)
-    private val background = WorkspaceBackgroundProcesses()
+    private val ledger = executionLedgerFile?.let { ExecutionLedger(it) }
+    private val reaper = if (ledger != null) ProcessReaper() else null
+    private val background = WorkspaceBackgroundProcesses(reaper = reaper, ledger = ledger)
+
+    /** Kill process trees left by an earlier app launch. Safe to call at any time. */
+    fun reapOrphanedExecutions(): Int {
+        val ledger = ledger ?: return 0
+        val reaper = reaper ?: return 0
+        return ledger.reapOrphans(reaper)
+    }
+
+    /**
+     * Ledger consistency for the Doctor: (rows tracked, rows whose PID still has the recorded
+     * start time). A gap means a command exited, or a PID was recycled, since it was recorded.
+     * Null when tracking is off.
+     */
+    fun executionLedgerStatus(): Pair<Int, Int>? {
+        val ledger = ledger ?: return null
+        val rows = ledger.readAll()
+        return rows.size to rows.count { ProcStats.isSame(it.identity) }
+    }
+
+    /** Kill every background command in every workspace. Used by emergency stop. */
+    fun killEverythingBackground(): Int = background.killEverything()
 
     // 让 startBackground 的启动+注册 与 deleteWorkspace 的 killAll+删除 互斥:
     // 要么启动先完成(随后被 killAll 杀掉), 要么删除先完成(随后 shellRunner.start 因 rootfs
@@ -243,7 +272,13 @@ class WorkspaceManager(
      * [backgroundStatus]/[killBackground]. Throws IllegalStateException if [root] is
      * already at the running-process cap.
      */
-    fun startBackground(root: String, command: String, cwd: String = ""): BackgroundStatus =
+    fun startBackground(
+        root: String,
+        command: String,
+        cwd: String = "",
+        /** Called once, on a background thread, if the command exits on its own (not when killed). */
+        onExit: ((BackgroundStatus) -> Unit)? = null,
+    ): BackgroundStatus =
         synchronized(backgroundLifecycleLock) {
             require(command.isNotBlank()) { "Command is required" }
             val workingDir = resolveCommandWorkingDir(root, cwd)
@@ -260,7 +295,7 @@ class WorkspaceManager(
                     timeoutMillis = 0L,
                 )
             )
-            background.start(root, process, command, cwd)
+            background.start(root, process, command, cwd, onExit)
         }
 
     fun backgroundStatus(root: String, id: String): BackgroundStatus? = background.status(root, id)

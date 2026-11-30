@@ -488,6 +488,7 @@ internal object ContextCompactionPlanner {
             is UIMessagePart.Video -> appendLine("[Video]")
             is UIMessagePart.Audio -> appendLine("[Audio]")
             UIMessagePart.Search -> appendLine("[Search]")
+            is UIMessagePart.Notice -> appendLine("[Event: ${part.title}] ${part.text}")
         }
     }
 
@@ -539,6 +540,7 @@ internal object ContextCompactionPlanner {
             is UIMessagePart.Video -> appendLine("[Video]")
             is UIMessagePart.Audio -> appendLine("[Audio]")
             UIMessagePart.Search -> appendLine("[Search]")
+            is UIMessagePart.Notice -> appendLine("[Event: ${part.title}] ${previewForMap(part.text)}")
         }
     }
 

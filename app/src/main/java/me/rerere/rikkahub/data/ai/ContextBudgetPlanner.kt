@@ -134,6 +134,8 @@ object ContextBudgetPlanner {
         is UIMessagePart.ToolResult -> estimateTextTokens(part.toolName) +
             estimateTextTokens(part.arguments.toString()) + estimateTextTokens(part.content.toString())
         is UIMessagePart.Document -> MEDIA_PART_TOKENS + estimateTextTokens(part.fileName)
+        // Expanded into its own user message at request time, so it carries message overhead.
+        is UIMessagePart.Notice -> MESSAGE_OVERHEAD_TOKENS + estimateTextTokens(part.text)
         is UIMessagePart.Image,
         is UIMessagePart.Video,
         is UIMessagePart.Audio,

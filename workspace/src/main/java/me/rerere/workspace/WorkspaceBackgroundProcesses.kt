@@ -65,6 +65,11 @@ data class BackgroundStatus(
  */
 class WorkspaceBackgroundProcesses(
     private val nowMillis: () -> Long = System::currentTimeMillis,
+    /** R13: when set, kills walk the whole process tree (TERM then KILL), not just the leader. */
+    private val reaper: ProcessReaper? = null,
+    /** R13: when set, running executions are recorded so a later launch can reap orphans. */
+    private val ledger: ExecutionLedger? = null,
+    private val procFs: ProcFs = ProcFs.SYSTEM,
 ) {
     private val entries = ConcurrentHashMap<String, Entry>()
     private val idCounter = AtomicInteger(0)
@@ -75,7 +80,13 @@ class WorkspaceBackgroundProcesses(
      * has [MAX_BG_PROCESSES] running processes, in which case [process] is killed
      * before the exception is thrown.
      */
-    fun start(root: String, process: Process, command: String, cwd: String): BackgroundStatus {
+    fun start(
+        root: String,
+        process: Process,
+        command: String,
+        cwd: String,
+        onExit: ((BackgroundStatus) -> Unit)? = null,
+    ): BackgroundStatus {
         synchronized(entries) {
             val runningForRoot = entries.values.count { it.root == root && it.process.isAlive }
             if (runningForRoot >= MAX_BG_PROCESSES) {
@@ -86,6 +97,11 @@ class WorkspaceBackgroundProcesses(
                 )
             }
             val id = "bg_${idCounter.incrementAndGet()}"
+            val identity = if (reaper != null || ledger != null) {
+                ProcStats.pidOf(process)?.let { ProcStats.identityOf(it, procFs) }
+            } else {
+                null
+            }
             val entry = Entry(
                 id = id,
                 root = root,
@@ -93,9 +109,12 @@ class WorkspaceBackgroundProcesses(
                 command = command,
                 cwd = cwd,
                 startedAtMillis = nowMillis(),
+                identity = identity,
             )
             entries[id] = entry
+            if (identity != null) runCatching { ledger?.add(id, identity, command) }
             evictOldestExited(root)
+            if (onExit != null) watchExit(entry, onExit)
             return entry.toStatus()
         }
     }
@@ -117,19 +136,61 @@ class WorkspaceBackgroundProcesses(
      * false (without touching the entry) if [id] does not exist or belongs to another
      * workspace.
      */
-    fun kill(root: String, id: String): Boolean = synchronized(entries) {
-        val entry = entries[id] ?: return@synchronized false
-        if (entry.root != root) return@synchronized false
-        entries.remove(id)
-        entry.process.destroyForcibly()
-        true
+    fun kill(root: String, id: String): Boolean {
+        val entry = synchronized(entries) {
+            val entry = entries[id] ?: return false
+            if (entry.root != root) return false
+            entries.remove(id)
+            entry
+        }
+        // Outside the lock: a tree kill waits out a TERM grace period.
+        terminate(entry)
+        return true
     }
 
     /** Kills and removes every entry for [root]. Used when a workspace is deleted. */
-    fun killAll(root: String): Unit = synchronized(entries) {
-        entries.values
-            .filter { it.root == root }
-            .forEach { entry -> entries.remove(entry.id)?.process?.destroyForcibly() }
+    fun killAll(root: String) {
+        val removed = synchronized(entries) {
+            entries.values.filter { it.root == root }.mapNotNull { entries.remove(it.id) }
+        }
+        removed.forEach(::terminate)
+    }
+
+    /** Kills every running entry in every workspace. Used by emergency stop. */
+    fun killEverything(): Int {
+        val removed = synchronized(entries) {
+            entries.values.filter { it.process.isAlive }.mapNotNull { entries.remove(it.id) }
+        }
+        removed.forEach(::terminate)
+        return removed.size
+    }
+
+    /**
+     * Daemon waiter: when the process exits on its own, report its final status once.
+     * A kill removes the entry first, so a process we killed is never reported as finished.
+     */
+    private fun watchExit(entry: Entry, onExit: (BackgroundStatus) -> Unit) {
+        Thread {
+            runCatching { entry.process.waitFor() }
+            if (entries[entry.id] !== entry) return@Thread
+            runCatching { ledger?.remove(entry.id) }
+            runCatching { onExit(entry.toStatus()) }
+        }.apply {
+            isDaemon = true
+            name = "bg-exit-${entry.id}"
+            start()
+        }
+    }
+
+    private fun terminate(entry: Entry) {
+        val identity = entry.identity
+        val reaper = reaper
+        if (identity != null && reaper != null) {
+            runCatching { reaper.killTree(identity) }
+        }
+        // Always finish with the JVM handle too: it also closes our side of the pipes.
+        entry.process.destroyForcibly()
+        runCatching { ledger?.remove(entry.id) }
     }
 
     private fun evictOldestExited(root: String) {
@@ -140,7 +201,10 @@ class WorkspaceBackgroundProcesses(
             .filter { !it.process.isAlive }
             .sortedBy { it.startedAtMillis }
             .take(overflow)
-            .forEach { entries.remove(it.id) }
+            .forEach {
+                entries.remove(it.id)
+                runCatching { ledger?.remove(it.id) }
+            }
     }
 
     private fun Entry.toStatus(): BackgroundStatus {
@@ -175,6 +239,7 @@ class WorkspaceBackgroundProcesses(
         val command: String,
         val cwd: String,
         val startedAtMillis: Long,
+        val identity: ProcessIdentity? = null,
     ) {
         val stdout = TailBuffer(MAX_BG_OUTPUT_CHARS)
         val stderr = TailBuffer(MAX_BG_OUTPUT_CHARS)
