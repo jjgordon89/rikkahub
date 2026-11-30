@@ -113,6 +113,18 @@ private fun AssistantMemoryContent(
         }
     }
     var pendingDeleteMemory by remember { mutableStateOf<AssistantMemory?>(null) }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val consolidator: me.rerere.rikkahub.data.memory.MemoryConsolidator = org.koin.compose.koinInject()
+    val consolidationPrefs: me.rerere.rikkahub.data.memory.MemoryConsolidationPrefs = org.koin.compose.koinInject()
+    val memoryScope = if (assistant.useGlobalMemory) {
+        me.rerere.rikkahub.data.repository.MemoryRepository.GLOBAL_MEMORY_ID
+    } else {
+        assistant.id.toString()
+    }
+    // Read on each composition of the page; a run that finishes while the page is open shows
+    // up the next time it is opened.
+    val lastRun = remember(memoryScope, memories) { consolidationPrefs.lastReport(memoryScope) }
+    var queuedRun by remember(assistant.id) { mutableStateOf(false) }
 
     var showTimeReminderIntervalDialog by remember(assistant.id) { mutableStateOf(false) }
     var timeReminderIntervalInput by remember(assistant.id) { mutableStateOf("") }
@@ -248,6 +260,65 @@ private fun AssistantMemoryContent(
                     )
                 }
             )
+            // R9: automatic memory. Off by default; only meaningful when memory is on.
+            item(
+                headlineContent = { Text(stringResource(R.string.assistant_page_auto_memory)) },
+                supportingContent = {
+                    Text(
+                        text = stringResource(
+                            R.string.assistant_page_auto_memory_desc,
+                            consolidator.budgetUsed().toInt(),
+                            consolidator.budgetLimit.toInt(),
+                        ),
+                    )
+                },
+                trailingContent = {
+                    Switch(
+                        checked = assistant.autoMemory,
+                        onCheckedChange = {
+                            onUpdateAssistant(assistant.copy(autoMemory = it))
+                            // Turning it off needs no call: the worker cancels itself once no
+                            // assistant has it on.
+                            if (it) me.rerere.rikkahub.data.memory.MemoryConsolidationWorker.schedule(context)
+                        },
+                        enabled = assistant.enableMemory,
+                    )
+                }
+            )
+            if (assistant.enableMemory && assistant.autoMemory) {
+                item(
+                    headlineContent = {
+                        Text(
+                            text = when {
+                                queuedRun -> stringResource(R.string.assistant_page_auto_memory_queued)
+                                lastRun == null -> stringResource(R.string.assistant_page_auto_memory_never)
+                                lastRun.error != null -> stringResource(
+                                    R.string.assistant_page_auto_memory_last_error,
+                                    android.text.format.DateUtils.getRelativeTimeSpanString(lastRun.finishedAt).toString(),
+                                    lastRun.error,
+                                )
+                                else -> stringResource(
+                                    R.string.assistant_page_auto_memory_last,
+                                    android.text.format.DateUtils.getRelativeTimeSpanString(lastRun.finishedAt).toString(),
+                                    lastRun.added,
+                                    lastRun.updated,
+                                    lastRun.deleted,
+                                    lastRun.conversations,
+                                )
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    },
+                    trailingContent = {
+                        TextButton(onClick = {
+                            me.rerere.rikkahub.data.memory.MemoryConsolidationWorker.runNow(context, assistant.id)
+                            queuedRun = true
+                        }) {
+                            Text(stringResource(R.string.assistant_page_auto_memory_run_now))
+                        }
+                    }
+                )
+            }
             item(
                 headlineContent = { Text(stringResource(R.string.assistant_page_recent_chats)) },
                 supportingContent = {
