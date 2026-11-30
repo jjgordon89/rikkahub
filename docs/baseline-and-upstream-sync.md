@@ -111,7 +111,7 @@ Any schema bump **must** update all four places together:
 
 ### Priority Low-Conflict Candidate Fixes (Cherry-Pick Track)
 
-Applied 2026-11-30 on branch `phase-4/upstream-sync` with `git cherry-pick -x`: 13 picked, 1 not needed, 2 deferred, 1 awaiting a decision. Verified after the sync: `:ai` 325/325; `:app` 1764 run with the same 77 Windows-host failures; `:workspace` the same 6 `/bin/sh` failures.
+Applied 2026-11-30 on branch `phase-4/upstream-sync` with `git cherry-pick -x`: 13 picked, 1 not needed, 2 deferred, 1 not picked by owner decision (MCP SDK). Verified after the sync: `:ai` 325/325; `:app` 1764 run with the same 77 Windows-host failures; `:workspace` the same 6 `/bin/sh` failures.
 
 | Commit | Area | Summary | Conflict Risk | Status |
 |---|---|---|---|---|
@@ -128,7 +128,7 @@ Applied 2026-11-30 on branch `phase-4/upstream-sync` with `git cherry-pick -x`: 
 | `9dcb4fa44` | `:ai` | Don't confuse model param counts (`8b`, `32k`) with version numbers | Low | Picked (`8129d6733`) |
 | `ae599e8d7` | `:ai` | Cache compressed historical images across steps | Low | Picked with import-only resolution (`77f6d2074`) |
 | `942e09453` | `:app` (R8) | Keep `java.beans` classes referenced by SnakeYAML for release builds | Low | Picked (`246af351e`) |
-| `c907608bc` | `:app` (MCP) | Bump MCP SDK to `0.15.0-rikka.4` for non-standard schemas | Low–Med | **Needs owner decision**: swaps the MCP SDK to upstream's JitPack build `com.github.rikkahub.mcp-kotlin-sdk` (supply-chain change) |
+| `c907608bc` | `:app` (MCP) | Bump MCP SDK to `0.15.0-rikka.4` for non-standard schemas | Low–Med | **Not picked (owner decision 2026-11-30)**: keep the official MCP SDK `0.15.0`. Upstream's fix swaps to its JitPack build `com.github.rikkahub.mcp-kotlin-sdk`. Revisit during R17, pinning that build by commit if taken |
 | `cf79246bf` | `:app` (MCP) | Inline `$ref` / `$defs` in tool `inputSchema` to avoid HTTP 400 | Low | Picked (`616bfef89`) |
 | `27ef05ede` | `:workspace` | Reap orphan shell child processes on timeout or cancellation | Medium | **Deferred to R16**: written against upstream's reworked background-shell layer. Background tree-kill is covered by R13; foreground timeout orphans are not |
 | `bf8ff5a27` | `:workspace` | Bump `proot` to `5.1.107.96` for Ubuntu 26.04 `rust-coreutils` | Low | Picked (`f50024b4a`) |
