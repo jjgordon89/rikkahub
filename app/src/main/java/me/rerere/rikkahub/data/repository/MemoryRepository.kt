@@ -4,6 +4,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import me.rerere.rikkahub.data.db.dao.MemoryDAO
 import me.rerere.rikkahub.data.db.entity.MemoryEntity
+import me.rerere.rikkahub.data.ai.tools.MemoryContentGuard
 import me.rerere.rikkahub.data.model.AssistantMemory
 
 class MemoryRepository(private val memoryDAO: MemoryDAO) {
@@ -38,6 +39,7 @@ class MemoryRepository(private val memoryDAO: MemoryDAO) {
     }
 
     suspend fun updateContent(id: Int, content: String): AssistantMemory {
+        MemoryContentGuard.check(content)
         val old = memoryDAO.getMemoryById(id) ?: error("Memory record #$id not found")
         val newMemory = old.copy(
             content = content
@@ -50,6 +52,7 @@ class MemoryRepository(private val memoryDAO: MemoryDAO) {
     }
 
     suspend fun addMemory(assistantId: String, content: String): AssistantMemory {
+        MemoryContentGuard.check(content)
         val memory = AssistantMemory(
             id = 0,
             content = content,
