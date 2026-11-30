@@ -479,6 +479,140 @@ internal fun resumableToolsIncludingUnexecutedAuto(
         (tool.approvalState is ToolApprovalState.Auto && !tool.isExecuted && tool.executionStartedAt == null)
 }
 
+/**
+ * 组装发给模型的请求：系统提示词、上下文裁剪、输入输出转换、通知拆分、临时密钥实例化、
+ * 可选上下文裁剪，最后生成 TextGenerationParams。
+ *
+ * 与 upstream 的 ChatRequestFactory.buildStep 对齐：正常对话和压缩共用同一份组装逻辑，
+ * 保证请求前缀一致，可命中提示词缓存。返回的 messages 是 provider 拷贝，不修改
+ * 持久化的 conversation。
+ *
+ * 供 [GenerationLoop.generateInternal]（旧路径）和 [UpstreamAgentRunner]（上游回路路径）共享。
+ */
+internal suspend fun buildProviderRequest(
+    context: Context,
+    systemPromptBuilder: SystemPromptBuilder,
+    conversationRepo: ConversationRepository,
+    assistant: Assistant,
+    settings: Settings,
+    systemAddendum: String?,
+    messages: List<UIMessage>,
+    model: Model,
+    tools: List<Tool>,
+    memories: List<AssistantMemory>,
+    transformers: List<MessageTransformer>,
+    processingStatus: MutableStateFlow<String?>,
+    conversationSystemPrompt: String?,
+    conversationId: Uuid?,
+    conversationModeInjectionIds: Set<Uuid>,
+    conversationLorebookIds: Set<Uuid>,
+    workspaceCwd: String?,
+): StepRequest {
+    val internalMessages = buildList {
+        // Conversation-level system prompt override (upstream): when the assistant
+        // allows it and the conversation supplies one, it replaces the assistant prompt.
+        val effectiveSystemPrompt =
+            if (assistant.allowConversationSystemPrompt && !conversationSystemPrompt.isNullOrBlank()) {
+                conversationSystemPrompt
+            } else {
+                assistant.systemPrompt
+            }
+        val memoryPrompt = if (assistant.enableMemory) {
+            buildMemoryPrompt(memories = memories)
+        } else ""
+        val recentChatsPrompt = if (assistant.enableRecentChatsReference) {
+            buildRecentChatsPrompt(assistant, conversationRepo)
+        } else ""
+        val toolPrompts = tools.map { tool -> tool.systemPrompt(model, messages) }
+        // Split into stable (assistant + tools) and volatile (memory + recent chats +
+        // addendum) so prompt caching survives memory injection: the stable part is the
+        // cached prefix, the volatile part sits after it. See SystemPromptBuilder.
+        val (stableSystem, volatileSystem) = systemPromptBuilder.buildSections(
+            assistantPrompt = effectiveSystemPrompt,
+            memoryPrompt = memoryPrompt,
+            recentChatsPrompt = recentChatsPrompt,
+            toolPrompts = toolPrompts,
+            systemAddendum = systemAddendum,
+        )
+        val systemParts = buildList {
+            if (stableSystem.isNotBlank()) add(UIMessagePart.Text(stableSystem))
+            if (volatileSystem.isNotBlank()) add(UIMessagePart.Text(volatileSystem))
+        }
+        if (systemParts.isNotEmpty()) {
+            add(UIMessage(role = MessageRole.SYSTEM, parts = systemParts, isSynthetic = true))
+        }
+        // Keeps the fork's multi-part system assembly and tool-image ageing, on top of
+        // upstream's isSynthetic marker (keeps this built-up system prompt out of
+        // TemplateTransformer) and its stepped truncation (which now preserves
+        // prompt caching instead of trimming one message at a time).
+        addAll(messages.limitContext(assistant.contextMessageLimit).ageOldToolImages())
+    }
+    RequestBreakdownLog.record(
+        buildRequestBreakdown(
+            messages = internalMessages,
+            tools = tools,
+            memoryChars = if (assistant.enableMemory) memories.sumOf { it.content.length } else 0,
+        )
+    )
+    val transformedMessages = internalMessages.transforms(
+        transformers = transformers,
+        context = context,
+        model = model,
+        assistant = assistant,
+        settings = settings,
+        conversationModeInjectionIds = conversationModeInjectionIds,
+        conversationLorebookIds = conversationLorebookIds,
+        processingStatus = processingStatus,
+        workspaceCwd = workspaceCwd,
+    ).expandNotices().let {
+        // R15: last step of assembly, on the provider copy only. Consumes one-use secret
+        // tokens; the persisted `messages` keep the placeholder.
+        me.rerere.rikkahub.data.security.EphemeralSecrets.materialize(it, conversationId?.toString())
+    }
+    // R11: prune the provider copy (never the persisted conversation) to fit the window.
+    // Runs after transformers so it sees exactly what will be sent. Off by default.
+    val gate = if (
+        me.rerere.rikkahub.data.preferences.ExperimentalFlags.isEnabled(
+            me.rerere.rikkahub.data.preferences.ExperimentalFlags.Flag.ContextGate,
+        )
+    ) {
+        me.rerere.rikkahub.data.ai.context.ProviderContextGate.apply(
+            messages = transformedMessages,
+            contextLength = model.contextLength,
+            maxTokens = assistant.maxTokens,
+            tools = tools,
+        ).also { result ->
+            if (result.trace.changed) {
+                Log.i(TAG, "context gate: ${result.trace}")
+            }
+            me.rerere.rikkahub.data.ai.context.ProviderContextGateLog.record(result.trace)
+        }
+    } else {
+        null
+    }
+    val providerMessages = gate?.messages ?: transformedMessages
+
+    val params = TextGenerationParams(
+        model = model,
+        temperature = assistant.temperature,
+        topP = assistant.topP,
+        maxTokens = gate?.maxTokens ?: assistant.maxTokens,
+        maxStreamRetries = if (settings.networkSetting.enableAutoRetry) settings.responseStreamMaxRetries else 0,
+        tools = tools,
+        reasoningLevel = assistant.reasoningLevel,
+        customHeaders = buildList {
+            addAll(assistant.customHeaders)
+            addAll(model.customHeaders)
+        },
+        customBody = buildList {
+            addAll(assistant.customBodies)
+            addAll(model.customBodies)
+        },
+        sessionId = conversationId?.toString(),
+    )
+    return StepRequest(providerMessages, params)
+}
+
 class GenerationLoop(
     private val context: Context,
     private val providerManager: ProviderManager,
@@ -533,6 +667,49 @@ class GenerationLoop(
         // R14: drains runtime notices (sub-agent finished, …) waiting for this conversation.
         takeNotices: () -> List<UIMessagePart.Notice> = { emptyList() },
     ): Flow<GenerationChunk> = flow {
+        // R17: upstream agent loop behind a flag. When enabled, delegate entirely to the
+        // :ai-module runAgent with fork-side hooks. Legacy path below is the default.
+        if (me.rerere.rikkahub.data.preferences.ExperimentalFlags.isEnabled(
+            me.rerere.rikkahub.data.preferences.ExperimentalFlags.Flag.UpstreamAgentLoop,
+        )) {
+            val runner = UpstreamAgentRunner(
+                context = context,
+                providerManager = providerManager,
+                json = json,
+                memoryRepo = memoryRepo,
+                conversationRepo = conversationRepo,
+                aiLoggingManager = aiLoggingManager,
+                systemPromptBuilder = systemPromptBuilder,
+            )
+            runner.generateText(
+                settings = settings,
+                model = model,
+                messages = messages,
+                inputTransformers = inputTransformers,
+                outputTransformers = outputTransformers,
+                assistant = assistant,
+                memories = memories,
+                tools = tools,
+                maxSteps = maxSteps,
+                processingStatus = processingStatus,
+                onAfterToolExecution = onAfterToolExecution,
+                onBeforeModelRequest = onBeforeModelRequest,
+                isToolAutoApproved = isToolAutoApproved,
+                systemAddendum = systemAddendum,
+                conversationSystemPrompt = conversationSystemPrompt,
+                conversationId = conversationId,
+                conversationModeInjectionIds = conversationModeInjectionIds,
+                conversationLorebookIds = conversationLorebookIds,
+                workspaceCwd = workspaceCwd,
+                toolOrigin = toolOrigin,
+                toolFilter = toolFilter,
+                takeNotices = takeNotices,
+            ).collect { chunk ->
+                emit(chunk)
+            }
+            return@flow
+        }
+
         val provider = model.findProvider(settings.providers) ?: error("Provider not found")
         val providerImpl = providerManager.getProviderByType(provider)
 
@@ -1332,135 +1509,6 @@ class GenerationLoop(
         }
     }
 
-    /**
-     * 组装发给模型的请求：系统提示词、上下文裁剪、输入输出转换、通知拆分、临时密钥实例化、
-     * 可选上下文裁剪，最后生成 TextGenerationParams。
-     *
-     * 与 upstream 的 ChatRequestFactory.buildStep 对齐：正常对话和压缩共用同一份组装逻辑，
-     * 保证请求前缀一致，可命中提示词缓存。返回的 messages 是 provider 拷贝，不修改
-     * 持久化的 conversation。
-     */
-    private suspend fun buildProviderRequest(
-        assistant: Assistant,
-        settings: Settings,
-        systemAddendum: String?,
-        messages: List<UIMessage>,
-        model: Model,
-        tools: List<Tool>,
-        memories: List<AssistantMemory>,
-        transformers: List<MessageTransformer>,
-        processingStatus: MutableStateFlow<String?>,
-        conversationSystemPrompt: String?,
-        conversationId: Uuid?,
-        conversationModeInjectionIds: Set<Uuid>,
-        conversationLorebookIds: Set<Uuid>,
-        workspaceCwd: String?,
-    ): StepRequest {
-        val internalMessages = buildList {
-            // Conversation-level system prompt override (upstream): when the assistant
-            // allows it and the conversation supplies one, it replaces the assistant prompt.
-            val effectiveSystemPrompt =
-                if (assistant.allowConversationSystemPrompt && !conversationSystemPrompt.isNullOrBlank()) {
-                    conversationSystemPrompt
-                } else {
-                    assistant.systemPrompt
-                }
-            val memoryPrompt = if (assistant.enableMemory) {
-                buildMemoryPrompt(memories = memories)
-            } else ""
-            val recentChatsPrompt = if (assistant.enableRecentChatsReference) {
-                buildRecentChatsPrompt(assistant, conversationRepo)
-            } else ""
-            val toolPrompts = tools.map { tool -> tool.systemPrompt(model, messages) }
-            // Split into stable (assistant + tools) and volatile (memory + recent chats +
-            // addendum) so prompt caching survives memory injection: the stable part is the
-            // cached prefix, the volatile part sits after it. See SystemPromptBuilder.
-            val (stableSystem, volatileSystem) = systemPromptBuilder.buildSections(
-                assistantPrompt = effectiveSystemPrompt,
-                memoryPrompt = memoryPrompt,
-                recentChatsPrompt = recentChatsPrompt,
-                toolPrompts = toolPrompts,
-                systemAddendum = systemAddendum,
-            )
-            val systemParts = buildList {
-                if (stableSystem.isNotBlank()) add(UIMessagePart.Text(stableSystem))
-                if (volatileSystem.isNotBlank()) add(UIMessagePart.Text(volatileSystem))
-            }
-            if (systemParts.isNotEmpty()) {
-                add(UIMessage(role = MessageRole.SYSTEM, parts = systemParts, isSynthetic = true))
-            }
-            // Keeps the fork's multi-part system assembly and tool-image ageing, on top of
-            // upstream's isSynthetic marker (keeps this built-up system prompt out of
-            // TemplateTransformer) and its stepped truncation (which now preserves
-            // prompt caching instead of trimming one message at a time).
-            addAll(messages.limitContext(assistant.contextMessageLimit).ageOldToolImages())
-        }
-        RequestBreakdownLog.record(
-            buildRequestBreakdown(
-                messages = internalMessages,
-                tools = tools,
-                memoryChars = if (assistant.enableMemory) memories.sumOf { it.content.length } else 0,
-            )
-        )
-        val transformedMessages = internalMessages.transforms(
-            transformers = transformers,
-            context = context,
-            model = model,
-            assistant = assistant,
-            settings = settings,
-            conversationModeInjectionIds = conversationModeInjectionIds,
-            conversationLorebookIds = conversationLorebookIds,
-            processingStatus = processingStatus,
-            workspaceCwd = workspaceCwd,
-        ).expandNotices().let {
-            // R15: last step of assembly, on the provider copy only. Consumes one-use secret
-            // tokens; the persisted `messages` keep the placeholder.
-            me.rerere.rikkahub.data.security.EphemeralSecrets.materialize(it, conversationId?.toString())
-        }
-        // R11: prune the provider copy (never the persisted conversation) to fit the window.
-        // Runs after transformers so it sees exactly what will be sent. Off by default.
-        val gate = if (
-            me.rerere.rikkahub.data.preferences.ExperimentalFlags.isEnabled(
-                me.rerere.rikkahub.data.preferences.ExperimentalFlags.Flag.ContextGate,
-            )
-        ) {
-            me.rerere.rikkahub.data.ai.context.ProviderContextGate.apply(
-                messages = transformedMessages,
-                contextLength = model.contextLength,
-                maxTokens = assistant.maxTokens,
-                tools = tools,
-            ).also { result ->
-                if (result.trace.changed) {
-                    Log.i(TAG, "context gate: ${result.trace}")
-                }
-                me.rerere.rikkahub.data.ai.context.ProviderContextGateLog.record(result.trace)
-            }
-        } else {
-            null
-        }
-        val providerMessages = gate?.messages ?: transformedMessages
-
-        val params = TextGenerationParams(
-            model = model,
-            temperature = assistant.temperature,
-            topP = assistant.topP,
-            maxTokens = gate?.maxTokens ?: assistant.maxTokens,
-            maxStreamRetries = if (settings.networkSetting.enableAutoRetry) settings.responseStreamMaxRetries else 0,
-            tools = tools,
-            reasoningLevel = assistant.reasoningLevel,
-            customHeaders = buildList {
-                addAll(assistant.customHeaders)
-                addAll(model.customHeaders)
-            },
-            customBody = buildList {
-                addAll(assistant.customBodies)
-                addAll(model.customBodies)
-            },
-            sessionId = conversationId?.toString(),
-        )
-        return StepRequest(providerMessages, params)
-    }
-
     private suspend fun generateInternal(
         assistant: Assistant,
         settings: Settings,
@@ -1482,6 +1530,9 @@ class GenerationLoop(
         workspaceCwd: String? = null,
     ) {
         val stepRequest = buildProviderRequest(
+            context = context,
+            systemPromptBuilder = systemPromptBuilder,
+            conversationRepo = conversationRepo,
             assistant = assistant,
             settings = settings,
             systemAddendum = systemAddendum,
@@ -1620,7 +1671,7 @@ class GenerationLoop(
         }
     }
 
-    private fun maybeTruncateToolOutput(
+    internal fun maybeTruncateToolOutput(
         toolCallId: String,
         output: List<UIMessagePart>,
         hasShellAccess: Boolean,

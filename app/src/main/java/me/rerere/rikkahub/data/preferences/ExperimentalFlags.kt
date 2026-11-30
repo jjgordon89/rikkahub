@@ -21,6 +21,9 @@ object ExperimentalFlags {
 
         /** R14. Deliver runtime events as notices instead of interrupting the chat. */
         EventInbox("event_inbox", "one release after landing"),
+
+        /** R17. Run the upstream agent loop (ai/agent) instead of the legacy GenerationLoop. Off by default; dual-path soak. */
+        UpstreamAgentLoop("use_upstream_agent_loop", "after one release of dual-path parity"),
     }
 
     @Volatile
