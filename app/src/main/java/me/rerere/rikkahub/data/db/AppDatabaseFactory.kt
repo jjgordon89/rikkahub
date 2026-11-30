@@ -49,6 +49,14 @@ internal object AppDatabaseFactory {
                     } catch (e: Exception) {
                         android.util.Log.e("DataSourceModule", "onOpen: message_fts table creation failed", e)
                     }
+
+                    // Separate try: memory retrieval degrades to term overlap if this fails,
+                    // and must not take message search down with it (or vice versa).
+                    try {
+                        me.rerere.rikkahub.data.db.fts.setUpMemoryFts(db)
+                    } catch (e: Exception) {
+                        android.util.Log.e("DataSourceModule", "onOpen: memory_fts setup failed", e)
+                    }
                 }
             })
             .openHelperFactory(SQLiteConfiguration.openHelperFactory(context))

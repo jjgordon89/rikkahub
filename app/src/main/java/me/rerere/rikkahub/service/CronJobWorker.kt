@@ -330,6 +330,10 @@ class CronJobWorker(
         conversationRepo.insertConversation(conv)
         chatService.initializeConversation(conv.id)
         HeadlessConversations.mark(conv.id)
+        me.rerere.rikkahub.data.ai.tools.ToolCallOriginResolver.pin(
+            conv.id,
+            me.rerere.rikkahub.data.ai.tools.ToolCallOrigin.TrustedWorkflow,
+        )
         try {
             chatService.sendMessage(conv.id, listOf(UIMessagePart.Text(CRON_DELIVERY_DIRECTIVE + "\n\n" + prompt)))
             // Wait for the generation job to clear, with a 15-min wall-clock cap.
