@@ -34,11 +34,15 @@ When `ExperimentalFlags.Flag.UpstreamAgentLoop` is on, tool execution goes throu
 | 4 | **Self-preservation** (R6) | `SelfPreservationPolicy.check` | `self_preservation` error envelope |
 | 5 | **HARDLINE** command patterns | `HardlineCommandGuard.checkTool` | `hardline` error envelope |
 | 6 | Wall-clock budget | `ToolRuntimeLimits.turnBudgetMs` remaining | `tool_cancelled_wall_clock` error envelope |
-| 7 | Untrusted-content taint (R28) | `UntrustedTaint.markIfUntrusted` | marked for subsequent asks |
-| 8 | Tool execution | `Tool.execute` | actual result or `tool_failed` envelope |
-| 9 | Output truncation | `ToolOutputLimiter.limit` | preview + `/tool_outputs/` spill |
-| 10 | Empty-output normalization | `normalizeEmptyToolOutput` | `"(no output)"` placeholder |
-| 11 | Secret-input redaction | `SecretInputRedactor.redact` | `[REDACTED]` in persisted input |
+| 7 | Tool execution | `Tool.execute` | actual result or `tool_failed` envelope |
+| 8 | Untrusted-content taint (R28) | `UntrustedTaint.markIfUntrusted` | marked for subsequent asks |
+| 9 | Empty-output normalization | `normalizeEmptyToolOutput` | `"(no output)"` placeholder |
+| 10 | Output truncation | `ToolOutputLimiter.limit` | preview + `/tool_outputs/` spill |
+| 11 | Secret-input redaction | `SecretInputRedactor.redact` | `[REDACTED]` in emitted and re-sent input |
+
+Between tool batches the run also ends if the turn is over its wall-clock budget or the loop guard has tripped six
+times. Known differences from the legacy path: a safety-blocked call that needs approval still prompts before it is
+refused, and an unknown tool name or unparseable arguments return an error that includes a stack trace.
 
 Nothing in this chain grants capability: `toolFilter` can only remove tools from the list it is given.
 

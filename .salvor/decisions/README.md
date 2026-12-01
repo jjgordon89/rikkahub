@@ -16,3 +16,4 @@ Dated, frozen records of why the code is shaped as it is and what must stay true
 ## Index
 | Date | ID | Decision | Subject | Invariant (one-line) | Touches |
 |------|----|----------|---------|----------------------|---------|
+| 2026-11-30 | DEC:redact-at-loop-exits | [link](2026-11-30-redact-at-loop-exits.md) | agent-loop, secrets | Redact executed inputs at every exit from runAgent | app (UpstreamAgentRunner) |

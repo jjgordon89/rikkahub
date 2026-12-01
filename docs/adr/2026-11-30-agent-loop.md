@@ -27,18 +27,23 @@ Port upstream's agent loop into `:ai` as `me.rerere.ai.agent.{Agent,AgentLoop,Re
 
 ### Hook order (safety-critical)
 
-On every tool execution (both fresh Auto and persisted Approved calls):
+On every tool execution (both fresh Auto and persisted Approved calls). The canonical table is in
+`docs/security-model.md`, "R17 dual-path loop hook order":
 
-1. Origin denial (`OriginPolicy.denial`)
-2. Emergency stop (`EmergencyStopGate.isStopped`)
-3. Self-preservation (`SelfPreservationPolicy.check`)
-4. HARDLINE (`HardlineCommandGuard.checkTool`)
-5. Loop guard (`LoopGuard.evaluate` with act-observe reset + freshness TTL)
+1. Loop guard (`LoopGuard.evaluate` with act-observe reset + freshness TTL)
+2. Origin policy (`OriginPolicy.denial`)
+3. Emergency stop (`EmergencyStopGate.isStopped`)
+4. Self-preservation (`SelfPreservationPolicy.check`)
+5. HARDLINE (`HardlineCommandGuard.checkTool`)
 6. Wall-clock timeout (`ToolRuntimeLimits.turnBudgetMs` remaining)
-7. Untrusted taint marking (`UntrustedTaint.markIfUntrusted`)
-8. Output truncation (`ToolOutputLimiter.limit`)
+7. Tool execution (a throw becomes a `tool_failed` envelope)
+8. Untrusted taint marking (`UntrustedTaint.markIfUntrusted`)
 9. Empty-output normalization → `"(no output)"`
-10. Secret-input redaction (`SecretInputRedactor.redact`)
+10. Output truncation (`ToolOutputLimiter.limit`)
+11. Secret-input redaction (`SecretInputRedactor.redact`)
+
+Approval is separate: a tool that needs it is first offered to `AgentHooks.isAutoApproved`, and only then held as
+Pending.
 
 Nothing in the hook chain grants capability: `toolFilter` can only remove tools from the list it receives.
 

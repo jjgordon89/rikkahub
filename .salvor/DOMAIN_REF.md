@@ -4,6 +4,7 @@ Authoritative current truth for domain logic. Artifacts in `.salvor/domain-learn
 
 ## Sections
 - Tool security: owned by `docs/security-model.md`.
+- Upstream loop secrets: redact at every exit from `runAgent` — `DEC:redact-at-loop-exits` in `decisions/`.
 - Other topics: [empty — populate as work lands]
 
 ## Learned Failures (LF:)

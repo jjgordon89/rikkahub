@@ -40,6 +40,9 @@ interface AgentHooks {
      */
     suspend fun prepareStep(messages: List<UIMessage>): StepRequest
 
+    /** 需要审批的新调用在标为 Pending 之前询问；返回 true 时不暂停，直接执行。 */
+    suspend fun isAutoApproved(toolName: String): Boolean = false
+
     /**
      * 生成过程中每次发出更新之前调用，返回值只用于这一次 [AgentEvent.MessageUpdated]，不会写回循环内部。
      * 适合 think 标签这类要边生成边展示、等这一步结束才真正处理的转换；[newPartsFrom] 的含义同 [finishStep]。

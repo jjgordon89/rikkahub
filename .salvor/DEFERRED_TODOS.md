@@ -21,15 +21,16 @@ Out-of-scope findings not addressed when they surfaced. Severity means "impact i
 
 ## Entries
 
-### deferred:safety-hook-order-doc-mismatch — ADR and security model disagree on tool check order
-- **Subject**: tool-safety, agent-loop, docs, UpstreamAgentRunner
-- **Where**: `docs/adr/2026-11-30-agent-loop.md` ("Hook order"); `docs/security-model.md` ("R17 dual-path loop hook order")
-- **What**: the ADR runs loop guard fifth (after origin, emergency stop, self-preservation, HARDLINE); the security model
-  runs it first. Which one the code follows has not been checked.
+### deferred:upstream-loop-parity-gaps — Upstream agent loop still differs from the legacy loop
+- **Subject**: agent-loop, tool-safety, UpstreamAgentRunner
+- **Where**: `data/ai/UpstreamAgentRunner.kt`, `ai/agent/AgentLoop.kt`
+- **What**: (a) safety-blocked calls that need approval prompt before being refused (legacy denies without asking);
+  (b) unknown tool / invalid arguments return a stack trace to the model; (c) a second compaction pause within one run
+  is ignored, ending the turn early; (d) denied and answered calls from the current run are not counted by the loop
+  guard; (e) no test drives `UpstreamAgentRunner` itself, only its extracted helpers and `runAgent`.
 - **Severity**: Medium
-- **Suggested fix**: verify the order in `UpstreamAgentRunner`, correct the wrong document, and cover the order with a test
-  if none does.
-- **Why deferred**: found during Salvor setup; unrelated to scaffolding.
+- **Suggested fix**: close these and add a runner-level parity test before the flag is enabled or the legacy loop removed.
+- **Why deferred**: found while fixing the five reported gaps; outside that scope.
 
 ### deferred:ci-skips-phase-branch-pushes — CI does not run on pushes to phase/** branches
 - **Subject**: ci, github-actions, branching

@@ -13,3 +13,12 @@ CLIs present, no MCP tools in the setup session). Existing docs left canonical i
 ## 2026-11-30 — Two deferred findings logged
 Both surfaced while reading docs and CI config during Salvor setup; neither verified against code. Details in
 `.salvor/DEFERRED_TODOS.md`.
+
+## 2026-11-30 — Upstream runner safety fixes
+Order check: runner runs loop guard first; security-model was right, ADR wrong (both corrected). Found by reading and
+fixed: no secret-input redaction, loop guard blind to in-run calls, `isToolAutoApproved` unused, truncation skipped for
+any output containing "error", stack traces from throwing tools, no turn-level cutoff. Helpers in
+`data/ai/UpstreamRunSupport.kt`; new hook `AgentHooks.isAutoApproved`. Tests: `:ai` pass; `:app` 1775 run, 69 failed,
+all in Windows-only path classes. Not exercised on a device. Remaining: `deferred:upstream-loop-parity-gaps`.
+
+Recorded DEC:redact-at-loop-exits (operator-approved).

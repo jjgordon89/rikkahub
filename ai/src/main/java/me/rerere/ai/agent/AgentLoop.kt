@@ -75,7 +75,8 @@ internal class AgentLoop(
             parts = current.parts.map { part ->
                 if (part is UIMessagePart.Tool && !part.isExecuted &&
                     part.approvalState == ToolApprovalState.Auto &&
-                    findTool(part.toolName)?.needsApproval?.invoke(part.inputAsJson()) == true
+                    findTool(part.toolName)?.needsApproval?.invoke(part.inputAsJson()) == true &&
+                    !hooks.isAutoApproved(part.toolName)
                 ) {
                     part.copy(approvalState = ToolApprovalState.Pending)
                 } else {

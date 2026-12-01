@@ -12,9 +12,6 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
-import kotlinx.datetime.TimeZone
-import kotlinx.datetime.toInstant
-import kotlinx.datetime.toLocalDateTime
 import me.rerere.ai.agent.AgentEvent
 import me.rerere.ai.agent.AgentFinishReason
 import me.rerere.ai.agent.AgentHooks
@@ -141,7 +138,7 @@ class UpstreamAgentRunner(
         }
 
         val turnStartMs = SystemClock.elapsedRealtime()
-        var loopGuardTripCount = 0
+        val runState = UpstreamRunState(messages)
         var compactedMessages: List<UIMessage>? = null
         val hasShellAccess = allTools.any { it.name == "workspace_shell" }
 
@@ -151,8 +148,6 @@ class UpstreamAgentRunner(
         } else {
             messages
         }
-
-        requestMessages = messages
 
         // --- Wrap each tool's execute with all fork pre-execution checks --------------------
         // We wrap me.rerere.ai.core.Tool.execute so that the fork's loop guard, safety gates,
@@ -170,6 +165,7 @@ class UpstreamAgentRunner(
                     turnStartMs = turnStartMs,
                     conversationId = conversationId,
                     toolOrigin = toolOrigin,
+                    runState = runState,
                 )
             })
         }
@@ -214,7 +210,7 @@ class UpstreamAgentRunner(
                     assistant = assistant,
                     settings = settings,
                     systemAddendum = systemAddendum,
-                    messages = messages,
+                    messages = messages.map(::redactExecutedToolInputs),
                     model = model,
                     tools = wrappedTools,
                     memories = memories ?: emptyList(),
@@ -227,6 +223,9 @@ class UpstreamAgentRunner(
                     workspaceCwd = workspaceCwd,
                 )
             }
+
+            override suspend fun isAutoApproved(toolName: String): Boolean =
+                isToolAutoApproved(toolName)
 
             override suspend fun finishStep(message: UIMessage, newPartsFrom: Int): UIMessage =
                 transformNewParts(message, newPartsFrom) {
@@ -257,27 +256,29 @@ class UpstreamAgentRunner(
                 tool: UIMessagePart.Tool,
                 output: List<UIMessagePart>,
             ): List<UIMessagePart> {
-                // Skip error envelopes (they already have structured error format)
-                val hasError = output.any { p ->
-                    p is UIMessagePart.Text && p.text.contains("""error""", ignoreCase = true)
+                // Empty-output placeholder, then truncation (oversized text spilled to /tool_outputs/)
+                return processUpstreamToolOutput(output) {
+                    maybeTruncateToolOutput(
+                        toolCallId = tool.toolCallId,
+                        output = it,
+                        hasShellAccess = hasShellAccess,
+                    )
                 }
-                if (hasError) return output
-
-                // Empty output → placeholder so the loop doesn't re-run the tool
-                val normalized = normalizeEmptyToolOutput(output)
-
-                // Output truncation (oversized text spilled to /tool_outputs/)
-                return maybeTruncateToolOutput(
-                    toolCallId = tool.toolCallId,
-                    output = normalized,
-                    hasShellAccess = hasShellAccess,
-                )
             }
 
             override suspend fun pendingParts(): List<UIMessagePart> = takeNotices()
 
             override suspend fun shouldPause(message: UIMessage): Boolean {
-                val fullMessages = initialHistory + listOf(message)
+                // Turn-level cutoffs: end the run without compacting or restarting.
+                if (runState.shouldForceEnd(
+                        elapsedMs = SystemClock.elapsedRealtime() - turnStartMs,
+                        budgetMs = ToolRuntimeLimits.turnBudgetMs,
+                    )
+                ) {
+                    compactedMessages = null
+                    return true
+                }
+                val fullMessages = (initialHistory + message).map(::redactExecutedToolInputs)
                 val result = onAfterToolExecution(fullMessages)
                 compactedMessages = result
                 return result != null
@@ -289,7 +290,7 @@ class UpstreamAgentRunner(
                 is AgentEvent.MessageUpdated -> {
                     processingStatus.value = null
                     currentAssistantMessage = event.message
-                    emit(GenerationChunk.Messages(listOf(event.message)))
+                    emit(GenerationChunk.Messages(listOf(redactExecutedToolInputs(event.message))))
                 }
                 is AgentEvent.Retrying -> {
                     processingStatus.value = retryStatusText(
@@ -310,7 +311,7 @@ class UpstreamAgentRunner(
                                         is AgentEvent.MessageUpdated -> {
                                             processingStatus.value = null
                                             currentAssistantMessage = restartEvent.message
-                                            emit(GenerationChunk.Messages(listOf(restartEvent.message)))
+                                            emit(GenerationChunk.Messages(listOf(redactExecutedToolInputs(restartEvent.message))))
                                         }
                                         is AgentEvent.Retrying -> {
                                             processingStatus.value = retryStatusText(
@@ -353,28 +354,15 @@ class UpstreamAgentRunner(
         turnStartMs: Long,
         conversationId: Uuid?,
         toolOrigin: ToolCallOrigin,
+        runState: UpstreamRunState,
     ): List<UIMessagePart> {
         val toolDef = allTools.find { it.name == toolName }
             ?: return errorOutput("tool_not_found", "Tool '$toolName' was called but is not among the tools available this turn.")
 
-        // Loop guard: check whether the model has already called this exact tool with the same
-        // args multiple times in this turn.
-        val signature = toolName + "::" + input
-        val turnStartIndex = requestMessages.indexOfLast { it.role == MessageRole.USER }
-        val turnSlice = requestMessages.subList((turnStartIndex + 1).coerceAtLeast(0), requestMessages.size)
-        val priorCalls = turnSlice.flatMap { msg ->
-            val epochMs = (msg.finishedAt ?: msg.createdAt)
-                .toInstant(TimeZone.currentSystemDefault()).toEpochMilliseconds()
-            msg.parts.filterIsInstance<UIMessagePart.Tool>()
-                .filter { it.isExecuted }
-                .map { PriorToolCall(it.toolName, it.toolName + "::" + it.input, epochMs) }
-        }
-        val loopDecision = LoopGuard.evaluate(
-            priorCalls = priorCalls,
-            toolName = toolName,
-            signature = signature,
-            nowMs = System.currentTimeMillis(),
-        )
+        // Loop guard: refuse a repeat of an identical call within this turn.
+        val nowMs = System.currentTimeMillis()
+        val loopDecision = runState.checkLoop(toolName, input, nowMs)
+        runState.record(toolName, input, nowMs)
         if (loopDecision.block) {
             return errorOutput(
                 "loop_detected",
@@ -415,7 +403,7 @@ class UpstreamAgentRunner(
             errorOutput("tool_cancelled_wall_clock", "turn budget exceeded before tool started")
         } else {
             withTimeoutOrNull(remainingMs) {
-                toolDef.execute(args)
+                runToolWithEnvelope { toolDef.execute(args) }
             } ?: run {
                 errorOutput("tool_cancelled_wall_clock", "tool execution exceeded the turn budget")
             }
@@ -430,8 +418,6 @@ class UpstreamAgentRunner(
     // ------------------------------------------------------------------
     // Helpers (mirroring GenerationLoop internals)
     // ------------------------------------------------------------------
-
-    private var requestMessages: List<UIMessage> = emptyList()
 
     private fun errorOutput(code: String, detail: String): List<UIMessagePart> {
         return listOf(

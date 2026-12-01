@@ -7,6 +7,7 @@ Entry points: `RikkaHubApp.kt`, `RouteActivity.kt`.
 - `service/ChatService.kt` — chat orchestration; `service/ConversationSession.kt` — per-session state
 - `data/ai/GenerationLoop.kt` — default (legacy) generation loop
 - `data/ai/UpstreamAgentRunner.kt` — adapter to `:ai` `runAgent`, behind a flag in `data/preferences/ExperimentalFlags.kt`
+- `data/ai/UpstreamRunSupport.kt` — testable loop-guard, redaction, output and error helpers for the runner
 - `data/ai/tools/` — tool registry (`LocalTools.kt`); `data/ai/transformers/` — message pipeline
 - `data/db/AppDatabase.kt` — Room database; migrations in `data/db/migrations/`
 - `di/` — dependency injection modules
