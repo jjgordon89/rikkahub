@@ -4,5 +4,5 @@
 ## DEPLOYED: APK via GitHub Releases (upstream fork); local builds otherwise
 ## Current Delta to Published Logic: [none recorded yet]
 ## LEARNED FAILURES: [none recorded yet]
-## Open: knowledge adoption from docs/ deferred by operator
+## Open: docs/ adoption deferred by operator; deferred:safety-hook-order-doc-mismatch (M), deferred:ci-skips-phase-branch-pushes (L)
 ## Last Brain Audit: 2026-11-30 (interval 3d — RULES §10.3)
