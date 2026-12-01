@@ -5,5 +5,5 @@
 ## Current Delta to Published Logic: UpstreamAgentRunner (flag off) now redacts inputs, counts in-run loops, honors auto-approval, caps turns
 ## LEARNED FAILURES: LF:partial-message-chunk — emit full list in GenerationChunk.Messages (index merge)
 ## Invariant: DEC:redact-at-loop-exits (upstream loop path)
-## Open: docs/ adoption deferred by operator; device test of UpstreamAgentLoop flag; deferred:ci-skips-phase-branch-pushes (L)
+## Open: docs/ adoption deferred by operator; device test of UpstreamAgentLoop flag; R17 Task 6 close-out; phase branch not on origin
 ## Last Brain Audit: 2026-11-30 (interval 3d — RULES §10.3)

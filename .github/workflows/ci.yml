@@ -5,6 +5,7 @@ on:
     branches:
       - master
       - 'plan/**'
+      - 'phase-*/**'
   pull_request:
 
 jobs:

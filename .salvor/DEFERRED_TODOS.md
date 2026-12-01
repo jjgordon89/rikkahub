@@ -21,10 +21,4 @@ Out-of-scope findings not addressed when they surfaced. Severity means "impact i
 
 ## Entries
 
-### deferred:ci-skips-phase-branch-pushes — CI does not run on pushes to phase/** branches
-- **Subject**: ci, github-actions, branching
-- **Where**: `.github/workflows/ci.yml` (`on.push.branches`)
-- **What**: push triggers cover `master` and `plan/**` only; `phase-*/**` branches get CI only through a pull request.
-- **Severity**: Low
-- **Suggested fix**: add `'phase-*/**'` to the push branches, or confirm PR-only CI is intended.
-- **Why deferred**: found during Salvor setup; unrelated to scaffolding.
+[none open]

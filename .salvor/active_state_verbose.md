@@ -31,3 +31,9 @@ assistant message while `Conversation.updateCurrentMessages` merges by index, wh
 first node. `:ai` pass; `:app` 1783 run, 69 Windows-only failures. Not exercised on a device.
 
 Recorded LF:partial-message-chunk (operator-approved).
+
+## 2026-11-30 — Mistral fix and CI trigger
+Local `master` fast-forwarded to `78b86fc1d` (not pushed; `origin/master` has diverged, do not force-push). Ported
+upstream `d3ef8174b` by behaviour (R17 Task 5): thinking-block replay for `api.mistral.ai`, stream parser keeps text in
+block lists. `:ai` pass; `:app` 1783 run, 69 Windows-only failures. Not tried against the live Mistral API. CI now runs
+on `phase-*/**` pushes (closes deferred:ci-skips-phase-branch-pushes); untested until a push.

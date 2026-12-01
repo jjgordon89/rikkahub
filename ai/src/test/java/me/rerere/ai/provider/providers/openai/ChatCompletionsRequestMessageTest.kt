@@ -42,7 +42,7 @@ class ChatCompletionsRequestMessageTest {
     private fun invokeBuildMessages(
         messages: List<UIMessage>,
         includeHistoryReasoning: Boolean = true,
-        includeOpenRouterReasoningDetails: Boolean = false,
+        reasoningReplayFormat: ReasoningReplayFormat = ReasoningReplayFormat.REASONING_CONTENT,
         supportInputModalities: List<Modality> = listOf(Modality.TEXT, Modality.IMAGE),
     ): JsonArray {
         val method = ChatCompletionsAPI::class.java.getDeclaredMethod(
@@ -50,7 +50,7 @@ class ChatCompletionsRequestMessageTest {
             List::class.java,
             Boolean::class.javaPrimitiveType,
             Boolean::class.javaPrimitiveType,
-            Boolean::class.javaPrimitiveType,
+            ReasoningReplayFormat::class.java,
             List::class.java
         )
         method.isAccessible = true
@@ -59,7 +59,7 @@ class ChatCompletionsRequestMessageTest {
             messages,
             includeHistoryReasoning,
             false,
-            includeOpenRouterReasoningDetails,
+            reasoningReplayFormat,
             supportInputModalities
         ) as JsonArray
     }
@@ -610,7 +610,7 @@ class ChatCompletionsRequestMessageTest {
 
         val assistant = invokeBuildMessages(
             messages,
-            includeOpenRouterReasoningDetails = true,
+            reasoningReplayFormat = ReasoningReplayFormat.OPENROUTER_DETAILS,
         )[1].jsonObject
 
         assertEquals(reasoningDetails, assistant["reasoning_details"])
@@ -660,7 +660,7 @@ class ChatCompletionsRequestMessageTest {
         })
         val assistant = invokeBuildMessages(
             messages = listOf(UIMessage.user("Question"), executed),
-            includeOpenRouterReasoningDetails = true,
+            reasoningReplayFormat = ReasoningReplayFormat.OPENROUTER_DETAILS,
         )[1].jsonObject
 
         assertEquals(reasoningDetails, assistant["reasoning_details"])
