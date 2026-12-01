@@ -16,3 +16,4 @@ Categories: `PROBE`, `BAKEOFF`, `LF`, `ARCH`, `MIGRATION`.
 ## Chronological index
 | Date | ID | File | Category | Subject | One-line takeaway |
 |------|----|------|----------|---------|-------------------|
+| 2026-11-30 | LF:partial-message-chunk | [link](2026-11-30-LF-partial-message-chunk.md) | LF | agent-loop, chat-persistence | Chunks merge by index; emit the whole list |

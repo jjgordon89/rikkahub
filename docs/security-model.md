@@ -40,9 +40,10 @@ When `ExperimentalFlags.Flag.UpstreamAgentLoop` is on, tool execution goes throu
 | 10 | Output truncation | `ToolOutputLimiter.limit` | preview + `/tool_outputs/` spill |
 | 11 | Secret-input redaction | `SecretInputRedactor.redact` | `[REDACTED]` in emitted and re-sent input |
 
-Between tool batches the run also ends if the turn is over its wall-clock budget or the loop guard has tripped six
-times. Known differences from the legacy path: a safety-blocked call that needs approval still prompts before it is
-refused, and an unknown tool name or unparseable arguments return an error that includes a stack trace.
+Before approval, a call that checks 2–5 would refuse is marked Denied without prompting; the same checks run
+again at execution. Unknown tools, unparseable arguments and throwing tools return short error envelopes. Between tool
+batches the run ends if the turn is over its wall-clock budget or the loop guard has tripped six times. The wrapping
+lives in `driveUpstreamAgent` (`UpstreamAgentDriver.kt`).
 
 Nothing in this chain grants capability: `toolFilter` can only remove tools from the list it is given.
 

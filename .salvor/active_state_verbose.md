@@ -22,3 +22,12 @@ any output containing "error", stack traces from throwing tools, no turn-level c
 all in Windows-only path classes. Not exercised on a device. Remaining: `deferred:upstream-loop-parity-gaps`.
 
 Recorded DEC:redact-at-loop-exits (operator-approved).
+
+## 2026-11-30 — Upstream loop parity gaps closed
+Orchestration moved to `UpstreamAgentDriver.kt` (Android-free) and driven by `UpstreamAgentDriverTest` (8 tests, 7 failed
+first). Fixed: no prompt for safety-blocked calls; short envelopes for unknown tool / bad args; repeated compaction
+restarts with a turn-wide step limit; denied/answered calls counted. Also found and fixed: the runner emitted only the
+assistant message while `Conversation.updateCurrentMessages` merges by index, which would have written replies into the
+first node. `:ai` pass; `:app` 1783 run, 69 Windows-only failures. Not exercised on a device.
+
+Recorded LF:partial-message-chunk (operator-approved).

@@ -73,12 +73,8 @@ internal class AgentLoop(
     private suspend fun requestApprovals(current: UIMessage): Set<String> {
         val updated = current.copy(
             parts = current.parts.map { part ->
-                if (part is UIMessagePart.Tool && !part.isExecuted &&
-                    part.approvalState == ToolApprovalState.Auto &&
-                    findTool(part.toolName)?.needsApproval?.invoke(part.inputAsJson()) == true &&
-                    !hooks.isAutoApproved(part.toolName)
-                ) {
-                    part.copy(approvalState = ToolApprovalState.Pending)
+                if (part is UIMessagePart.Tool && !part.isExecuted && part.approvalState == ToolApprovalState.Auto) {
+                    reviewApproval(part)
                 } else {
                     part
                 }
@@ -86,6 +82,16 @@ internal class AgentLoop(
         )
         if (updated != current) update(updated)
         return updated.getTools().filter { it.isPending }.mapTo(LinkedHashSet()) { it.toolCallId }
+    }
+
+    private suspend fun reviewApproval(part: UIMessagePart.Tool): UIMessagePart.Tool {
+        hooks.denialReason(part)?.let { return part.copy(approvalState = ToolApprovalState.Denied(it)) }
+        val needsApproval = findTool(part.toolName)?.needsApproval?.invoke(part.inputAsJson()) == true
+        return if (needsApproval && !hooks.isAutoApproved(part.toolName)) {
+            part.copy(approvalState = ToolApprovalState.Pending)
+        } else {
+            part
+        }
     }
 
     private suspend fun generateStep() {
@@ -220,7 +226,7 @@ internal class AgentLoop(
         // 取消必须向上传播，否则停止生成会被误报为工具执行错误
         throw e
     } catch (e: Throwable) {
-        errorOutput("[${e.javaClass.name}] ${e.message}\n${e.stackTraceToString()}")
+        hooks.toolFailure(tool, e) ?: errorOutput("[${e.javaClass.name}] ${e.message}\n${e.stackTraceToString()}")
     }
 
     private fun findTool(name: String) = request.tools.find { it.name == name }

@@ -17,7 +17,7 @@ Port upstream's agent loop into `:ai` as `me.rerere.ai.agent.{Agent,AgentLoop,Re
 ### Architecture
 
 - **`:ai` module** — generic loop: `AgentRequest`, `AgentHooks`, `AgentEvent`, `AgentFinishReason`, `runAgent`, `RetryPolicy`/`withRetry`. No fork-specific policy. Tested with `AgentLoopTest` + `RetryTest`.
-- **`:app` module** — `UpstreamAgentRunner` wires fork differentiators into the generic loop via `AgentHooks` and by pre-wrapping each `Tool.execute`:
+- **`:app` module** — `driveUpstreamAgent` wires fork differentiators into the generic loop via `AgentHooks` and by pre-wrapping each `Tool.execute`; `UpstreamAgentRunner` is its Android adapter:
   - Replay safety (interrupted tools → Denied)
   - Approval review order: origin denial → emergency stop → self-preservation → HARDLINE → fresh auto-approval lookup
   - Tool execution: loop guard, structured error envelopes, per-tool wall-clock timeout, untrusted taint marking

@@ -7,6 +7,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import me.rerere.ai.core.MessageRole
+import me.rerere.ai.ui.ToolApprovalState
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.security.SecretInputRedactor
@@ -32,6 +33,20 @@ internal class UpstreamRunState(initialMessages: List<UIMessage>) {
         }
         .toMutableList()
     private var trips = 0
+    private val counted = initialMessages.flatMap { it.getTools() }
+        .filter { it.isExecuted }
+        .mapTo(HashSet()) { it.toolCallId }
+
+    /** Denied and answered calls never reach the executor, so they are counted from updates. */
+    fun observe(message: UIMessage, nowMs: Long) {
+        message.getTools()
+            .filter {
+                it.isExecuted &&
+                    (it.approvalState is ToolApprovalState.Denied || it.approvalState is ToolApprovalState.Answered)
+            }
+            .filter { counted.add(it.toolCallId) }
+            .forEach { record(it.toolName, it.input, nowMs) }
+    }
 
     fun checkLoop(toolName: String, input: String, nowMs: Long): LoopGuardDecision =
         LoopGuard.evaluate(calls, toolName, signature(toolName, input), nowMs)
